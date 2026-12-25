@@ -1,0 +1,287 @@
+"""libtorrent download/seed worker. Runs detached; the DB is its only interface."""
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import db  # noqa: E402
+import magnet as mg  # noqa: E402
+import paths  # noqa: E402
+import seeding  # noqa: E402
+import verify  # noqa: E402
+
+IDLE_EXIT = 60
+
+
+def load_libtorrent():
+    try:
+        import libtorrent
+    except ImportError:
+        return None
+    return libtorrent
+
+
+def _lock(db_path: str):
+    """Exclusive worker lock; returns the open file, or None if a worker holds it."""
+    handle = open(db_path + ".worker.lock", "a")
+    try:
+        import fcntl
+
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except ImportError:
+        pass
+    except OSError:
+        handle.close()
+        return None
+    return handle
+
+
+def worker_alive(db_path: str) -> bool:
+    handle = _lock(db_path)
+    if handle is None:
+        return True
+    handle.close()
+    return False
+
+
+def ensure_worker(db_path: str) -> bool:
+    """Start the background worker if needed. False when there is no engine."""
+    if load_libtorrent() is None:
+        return False
+    if worker_alive(db_path):
+        return True
+    try:
+        with open(db_path + ".worker.log", "ab") as log:
+            subprocess.Popen(
+                [sys.executable, str(Path(__file__).resolve()), db_path],
+                stdin=subprocess.DEVNULL, stdout=log, stderr=log,
+                start_new_session=True, close_fds=True)
+    except OSError:
+        return False
+    return True
+
+
+def torrent_files(info) -> list:
+    storage = info.layout() if hasattr(info, "layout") else info.files()
+    out = []
+    for index in range(storage.num_files()):
+        path = storage.file_path(index).replace("\\", "/")
+        pad = "/.pad/" in f"/{path}"
+        out.append({"index": index, "path": mg.safe_relpath(path.split("/")),
+                    "size_bytes": storage.file_size(index), "sha256": "", "pad": pad})
+    return out
+
+
+class Worker:
+    def __init__(self, con, lt, session=None):
+        self.con, self.lt = con, lt
+        self.session = session or lt.session({"user_agent": "RockoTorrent/0.1"})
+        self.handles: dict = {}  # torrent_id -> {handle, base, ready, last}
+        self._applied = None
+
+    def apply_settings(self, settings: dict) -> None:
+        pack = {
+            "download_rate_limit": settings["max_download_kbps"] * 1024,
+            "upload_rate_limit": settings["max_upload_kbps"] * 1024,
+            "enable_dht": bool(settings["enable_dht"]),
+        }
+        if pack != self._applied:
+            self.session.apply_settings(pack)
+            self._applied = pack
+
+    def _add(self, row: dict) -> dict:
+        lt = self.lt
+        blob = self.con.execute(
+            "SELECT torrent_blob FROM torrents WHERE id=?", (row["torrent_id"],)).fetchone()[0]
+        if blob and hasattr(lt, "load_torrent_buffer"):
+            params = lt.load_torrent_buffer(blob)
+        elif blob:
+            params = lt.add_torrent_params()
+            params.ti = lt.torrent_info(lt.bdecode(blob))
+        else:
+            params = lt.parse_magnet_uri(row["magnet"])
+        dest = paths.resolve_destination(row["destination_dir"])
+        dest.mkdir(parents=True, exist_ok=True)
+        params.save_path = str(dest)
+        # upload_mode: fetch metadata but write no pieces until file paths are checked.
+        params.flags |= lt.torrent_flags.upload_mode
+        params.flags &= ~(lt.torrent_flags.auto_managed | lt.torrent_flags.paused)
+        entry = {"handle": self.session.add_torrent(params), "ready": False, "last": time.monotonic(),
+                 "base": row.get("uploaded_bytes", 0)}
+        self.handles[row["torrent_id"]] = entry
+        return entry
+
+    def _prepare(self, row: dict, entry: dict) -> list:
+        """Once metadata exists: check every path, apply the selection, allow writes."""
+        handle = entry["handle"]
+        files = torrent_files(handle.torrent_file())
+        for item in files:
+            if not item["pad"]:
+                paths.child(Path(row["destination_dir"]), item["path"])
+        # selected_files uses the preview's numbering, which skips padding files (and, without a
+        # .torrent, follows the repo manifest's order). Storage indices differ, so match by path.
+        preview = {f["path"]: f["index"] for f in row.get("files") or []}
+        kept, priorities, unlisted = [], [], len(preview)
+        selected = row.get("selected_files") or []
+        for item in files:
+            if item.pop("pad"):
+                priorities.append(0)
+                continue
+            path = item["path"]
+            index = preview.get(path, preview.get(path.split("/", 1)[-1]))
+            if index is None:
+                index, unlisted = unlisted, unlisted + 1
+            kept.append({**item, "index": index})
+            priorities.append(4 if index in selected else 0)
+        if selected:
+            if not any(priorities):
+                raise ValueError("none of the selected files are in this torrent")
+            handle.prioritize_files(priorities)
+        handle.unset_flags(self.lt.torrent_flags.upload_mode)
+        entry["ready"] = True
+        for item in kept:
+            item["sha256"] = verify.expected_hash(item["path"], row.get("hashes") or {})
+        return kept
+
+    def _drop(self, torrent_id: str) -> None:
+        entry = self.handles.pop(torrent_id, None)
+        if entry:
+            self.session.remove_torrent(entry["handle"])
+
+    def _remove(self, row: dict) -> None:
+        self._drop(row["torrent_id"])
+        if row.get("delete_files"):
+            verify.delete_files(row["destination_dir"], row.get("files") or [])
+        with db.tx(self.con):
+            self.con.execute("DELETE FROM torrents WHERE id=?", (row["torrent_id"],))
+            db.bump(self.con)
+
+    def _idle(self, row: dict, status: str) -> None:
+        entry = self.handles.get(row["torrent_id"])
+        if entry:
+            entry["handle"].pause()
+        self._save(row, {"status": status, "download_bps": 0, "upload_bps": 0, "peers": 0, "seeds": 0})
+
+    def _save(self, row: dict, changes: dict) -> None:
+        with db.tx(self.con):
+            db.update_stats(self.con, row["torrent_id"], changes)
+
+    def tick(self) -> bool:
+        """One pass over the queue. True while there is live work."""
+        settings = db.settings(self.con)
+        self.apply_settings(settings)
+        slots, busy = settings["max_active_downloads"], False
+        for row in db.torrents(self.con):
+            try:
+                if row["desired"] == "removed":
+                    self._remove(row)
+                    continue
+                complete = bool(row.get("complete"))
+                recheck = row.get("verify_requested", 0) > row.get("verify_done", 0)
+                stop = complete and seeding.should_stop(
+                    row["seeding_policy"], row.get("uploaded_bytes", 0), row.get("wanted_bytes", 0),
+                    row["target_ratio"], row.get("seed_seconds", 0), row["max_seed_minutes"])
+                if recheck and row["desired"] != "paused":
+                    pass  # rechecking is allowed even when stopped or in error
+                elif row["desired"] == "paused":
+                    self._idle(row, "paused")
+                    continue
+                elif row.get("status") == "error":
+                    self._idle(row, "error")
+                    continue
+                elif stop or row["desired"] == "stopped":
+                    self._idle(row, "completed" if complete else "stopped")
+                    continue
+                if not complete:
+                    if slots <= 0:
+                        self._idle(row, "queued")
+                        continue
+                    slots -= 1
+                busy = True
+                self._step(row, recheck)
+            except Exception as exc:  # one bad torrent must not stop the rest
+                self._drop(row["torrent_id"])
+                self._save(row, {"status": "error", "error": str(exc)[:200], "download_bps": 0,
+                                 "upload_bps": 0, "verify_done": row.get("verify_requested", 0)})
+        return busy
+
+    def _step(self, row: dict, recheck: bool) -> None:
+        entry = self.handles.get(row["torrent_id"]) or self._add(row)
+        handle = entry["handle"]
+        handle.resume()
+        status = handle.status()
+        now = time.monotonic()
+        elapsed, entry["last"] = now - entry["last"], now
+        if status.errc.value():
+            raise RuntimeError(status.errc.message())
+        if not status.has_metadata:
+            self._save(row, {"status": "metadata", "peers": status.num_peers, "error": ""})
+            return
+        changes: dict = {"error": ""}
+        if not entry["ready"]:
+            row["files"] = changes["files"] = self._prepare(row, entry)
+            self._save(row, {**changes, "status": "downloading"})
+            return
+        if recheck and not entry.get("rechecking"):
+            entry["rechecking"] = True
+            handle.force_recheck()
+            self._save(row, {"status": "verifying"})
+            return
+        if str(status.state).startswith("checking"):
+            self._save(row, {"status": "verifying", "progress": round(status.progress * 100, 2)})
+            return
+        complete = bool(row.get("complete"))
+        if recheck:
+            entry["rechecking"] = False
+            changes["verify_done"] = row["verify_requested"]
+            complete = False  # re-judge from what the recheck found
+        uploaded = entry["base"] + status.total_payload_upload
+        changes.update(
+            progress=round(status.progress * 100, 2), downloaded_bytes=status.total_wanted_done,
+            wanted_bytes=status.total_wanted, uploaded_bytes=uploaded,
+            download_bps=status.download_rate, upload_bps=status.upload_rate,
+            peers=status.num_peers, seeds=status.num_seeds,
+            ratio=seeding.ratio(uploaded, status.total_wanted))
+        if status.is_finished and not complete:
+            sha = verify.verify_files(row["destination_dir"], row.get("files") or [],
+                                      row.get("selected_files") or [])
+            changes.update(sha256_status=sha, complete=sha != "failed")
+            if sha == "failed":
+                handle.pause()
+                changes.update(status="error", error="SHA-256 mismatch against the published manifest")
+            else:
+                changes["status"] = "seeding"
+                if seeding.should_stop(row["seeding_policy"], uploaded, status.total_wanted,
+                                       row["target_ratio"], row.get("seed_seconds", 0),
+                                       row["max_seed_minutes"]):
+                    handle.pause()
+                    changes.update(status="completed", download_bps=0, upload_bps=0)
+        elif status.is_finished:
+            changes.update(status="seeding", seed_seconds=row.get("seed_seconds", 0) + elapsed)
+        else:
+            changes.update(status="downloading", complete=False)
+        self._save(row, changes)
+
+
+def main(db_path: str) -> int:
+    lock = _lock(db_path)
+    lt = load_libtorrent()
+    if lock is None or lt is None:
+        return 0
+    con = db.connect(db_path)
+    worker, idle_since = Worker(con, lt), time.monotonic()
+    while time.monotonic() - idle_since < IDLE_EXIT:
+        if worker.tick():
+            idle_since = time.monotonic()
+        time.sleep(1)
+    lock.close()
+    return 0
+
+
+if __name__ == "__main__":
+    os.umask(0o022)
+    sys.exit(main(sys.argv[1]))

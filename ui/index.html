@@ -1,0 +1,577 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Rocko Torrent</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">RT</div>
+        <div>
+          <div class="brand-title">Rocko Torrent</div>
+          <div class="brand-sub">BitTorrent &amp; Open-Weight AI Model Downloader · Portable E: Storage</div>
+        </div>
+      </div>
+      <div class="topbar-meta">
+        <span id="header-dl-pill" class="pill pill-cobalt" title="Active downloads">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="header-dl-text" class="tabular">0 downloading</span>
+        </span>
+        <span id="header-seed-pill" class="pill pill-emerald" title="Active seeds">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="header-seed-text" class="tabular">0 seeding</span>
+        </span>
+        <span id="header-engine-pill" class="pill" title="Runtime engine readiness">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="header-engine-text">Connecting…</span>
+        </span>
+        <button id="btn-global-refresh" class="btn btn-sm" type="button" title="Refresh queue, settings, and runtime status">Refresh</button>
+      </div>
+    </header>
+
+    <nav class="tabbar" role="tablist" aria-label="Rocko Torrent sections">
+      <button id="tab-discover" class="tab-btn" type="button" role="tab" aria-selected="true" aria-controls="panel-discover" data-tab="discover">
+        Discover &amp; Search
+        <span id="badge-discover" class="tab-count">0</span>
+      </button>
+      <button id="tab-add" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-add" data-tab="add" tabindex="-1">
+        Add Torrent / Magnet
+      </button>
+      <button id="tab-queue" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-queue" data-tab="queue" tabindex="-1">
+        Queue &amp; Seeding
+        <span id="badge-queue" class="tab-count">0</span>
+      </button>
+      <button id="tab-settings" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-settings" data-tab="settings" tabindex="-1">
+        Settings &amp; Indexers
+        <span id="badge-feeds" class="tab-count">0</span>
+      </button>
+    </nav>
+
+    <div id="global-banner" class="banner-bar" role="status" aria-live="polite" hidden>
+      <span id="global-banner-text"></span>
+      <button id="btn-dismiss-banner" class="btn btn-ghost btn-sm" type="button" aria-label="Dismiss message">Dismiss</button>
+    </div>
+
+    <main class="main-content">
+      <!-- TAB 1: DISCOVER & SEARCH -->
+      <section id="panel-discover" class="tab-panel" role="tabpanel" aria-labelledby="tab-discover">
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Discover AI Models, Datasets &amp; Open Torrents</h2>
+              <p class="card-desc">Zero-scraping search across official public APIs, Nostr NIP-35 relays, cached AcademicTorrents XML, Internet Archive, and your custom indexers.</p>
+            </div>
+            <button id="btn-jump-add" class="btn btn-sm" type="button">Paste Magnet / .torrent Directly →</button>
+          </div>
+
+          <form id="search-form" class="stack">
+            <div class="row">
+              <div class="grow">
+                <label class="field" for="search-query">
+                  <span>Search Query</span>
+                  <input id="search-query" class="input" type="search" placeholder="e.g. Llama-3.2, Qwen2.5, ImageNet, Ubuntu ISO, Whisper…" autocomplete="off">
+                </label>
+              </div>
+              <div style="width:110px">
+                <label class="field" for="search-limit">
+                  <span>Limit</span>
+                  <select id="search-limit" class="select">
+                    <option value="10">10</option>
+                    <option value="20" selected>20</option>
+                    <option value="50">50</option>
+                  </select>
+                </label>
+              </div>
+              <div style="align-self:flex-end">
+                <button id="btn-search-submit" class="btn btn-primary" type="submit">Search Catalogs</button>
+              </div>
+            </div>
+
+            <div class="row-between">
+              <div class="chip-group" role="group" aria-label="Search sources">
+                <button type="button" class="chip" data-source="pirateface" aria-pressed="true">PirateFace</button>
+                <button type="button" class="chip" data-source="nostrface" aria-pressed="true">NostrFace</button>
+                <button type="button" class="chip" data-source="academictorrents" aria-pressed="true">AcademicTorrents</button>
+                <button type="button" class="chip" data-source="archive" aria-pressed="true">Internet Archive</button>
+                <button type="button" class="chip" data-source="custom_feeds" aria-pressed="true">Custom Feeds</button>
+              </div>
+              <label class="checkbox-label">
+                <input id="search-use-cache" type="checkbox" checked>
+                <span>Use local TTL cache</span>
+              </label>
+            </div>
+          </form>
+
+          <hr class="divider">
+
+          <form id="pirateface-form" class="row">
+            <div class="grow">
+              <label class="field" for="pirateface-repo">
+                <span>Direct PirateFace Repo Lookup (SHA-256 Manifest &amp; Quants)</span>
+                <input id="pirateface-repo" class="input mono" type="text" placeholder="author/model (e.g. Qwen/Qwen2.5-7B-Instruct or bartowski/Llama-3.2-3B-Instruct-GGUF)" autocomplete="off">
+              </label>
+            </div>
+            <div style="align-self:flex-end">
+              <button id="btn-pirateface-lookup" class="btn" type="submit">Lookup Repo</button>
+            </div>
+          </form>
+        </div>
+
+        <div id="pirateface-card" class="card" hidden>
+          <div class="card-header">
+            <div class="row">
+              <h3 id="pf-title" class="card-title">PirateFace Manifest</h3>
+              <span id="pf-cached-pill" class="pill" hidden>Cached</span>
+            </div>
+            <div class="row">
+              <button id="btn-pf-add-now" class="btn btn-emerald btn-sm" type="button">One-Click Add</button>
+              <button id="btn-pf-configure" class="btn btn-sm" type="button">Configure &amp; Pick Files</button>
+              <button id="btn-pf-close" class="btn btn-ghost btn-sm" type="button">Close</button>
+            </div>
+          </div>
+          <div id="pf-meta" class="meta-strip"></div>
+          <div id="pf-quants" class="row"></div>
+          <div id="pf-files" class="file-list"></div>
+        </div>
+
+        <div id="source-status-bar" class="row" hidden></div>
+
+        <div id="search-results-container" class="stack">
+          <div class="empty-state">
+            <strong>Ready to search open catalogs</strong>
+            <span class="small">Enter a model name, dataset, or keyword above — or switch to <strong>Add Torrent / Magnet</strong> to paste a magnet link or drop a <code>.torrent</code> file directly.</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 2: ADD TORRENT / MAGNET (STANDALONE) -->
+      <section id="panel-add" class="tab-panel" role="tabpanel" aria-labelledby="tab-add" hidden>
+        <div class="add-layout">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Add Torrent or Magnet Link</h2>
+                <p class="card-desc">Works completely standalone — paste a magnet URI, <code>.torrent</code> URL, <code>pirateface://</code> link, <code>author/model</code> repo, or drop a <code>.torrent</code> file.</p>
+              </div>
+              <button id="btn-add-clear" class="btn btn-ghost btn-sm" type="button">Clear Form</button>
+            </div>
+
+            <div class="stack">
+              <div class="row">
+                <div class="grow">
+                  <label class="field" for="add-source-input">
+                    <span>Magnet URI, .torrent URL, pirateface://, or author/model</span>
+                    <textarea id="add-source-input" class="textarea mono" placeholder="magnet:?xt=urn:btih:...&#10;https://example.org/release.torrent&#10;pirateface://author/model&#10;Qwen/Qwen2.5-7B-Instruct"></textarea>
+                  </label>
+                </div>
+              </div>
+
+              <div class="row">
+                <div style="min-width:190px;flex:0 1 230px">
+                  <label class="field" for="add-source-type">
+                    <span>Source Type</span>
+                    <select id="add-source-type" class="select">
+                      <option value="auto" selected>Auto-detect</option>
+                      <option value="magnet">Magnet URI (magnet:)</option>
+                      <option value="torrent_url">.torrent HTTPS URL</option>
+                      <option value="pirateface">PirateFace (pirateface://)</option>
+                      <option value="repo">Model Repo (author/model)</option>
+                      <option value="torrent_base64">Uploaded .torrent File</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="grow" style="align-self:flex-end">
+                  <div class="row">
+                    <span id="add-detected-pill" class="pill">Waiting for input</span>
+                    <button id="btn-parse-preview" class="btn" type="button">Preview Metadata &amp; Files</button>
+                  </div>
+                </div>
+              </div>
+
+              <div>
+                <div id="torrent-dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop a .torrent file here or click to choose a file">
+                  <strong id="dropzone-label">Drop a .torrent file here or click to browse</strong>
+                  <span id="dropzone-sub" class="small muted">Parsed locally via backend pure-Python bencode before download · Max 256 KiB bridge payload</span>
+                  <input id="add-file-input" type="file" accept=".torrent,application/x-bittorrent" hidden>
+                </div>
+                <div id="loaded-file-bar" class="row-between" style="margin-top:8px" hidden>
+                  <span id="loaded-file-pill" class="pill pill-cobalt"></span>
+                  <button id="btn-clear-file" class="btn btn-ghost btn-sm" type="button">Remove File</button>
+                </div>
+              </div>
+
+              <hr class="divider">
+
+              <div class="stack">
+                <div class="row-between">
+                  <strong>Destination Routing</strong>
+                  <span class="pill pill-emerald">Portable E: / /var/lib/agent-rocko only</span>
+                </div>
+
+                <div class="grid-2">
+                  <label class="field" for="add-category">
+                    <span>Category</span>
+                    <select id="add-category" class="select">
+                      <option value="model">AI Model (/var/lib/agent-rocko/models/torrents/)</option>
+                      <option value="dataset">Dataset (/var/lib/agent-rocko/models/hf_datasets/)</option>
+                      <option value="media">Media (downloads/media or E: folder)</option>
+                      <option value="files" selected>Files / General (safe E: folder)</option>
+                    </select>
+                  </label>
+
+                  <label class="field" for="add-preset">
+                    <span>Destination Preset</span>
+                    <select id="add-preset" class="select"></select>
+                  </label>
+                </div>
+
+                <div class="grid-2">
+                  <label class="field" for="add-dest-dir">
+                    <span>Custom Destination Path (optional, strictly E: or /var/lib/agent-rocko)</span>
+                    <input id="add-dest-dir" class="input mono" type="text" placeholder="e.g. /mnt/e/Downloads or /var/lib/agent-rocko/models/torrents">
+                  </label>
+
+                  <label class="field" for="add-slug">
+                    <span>Folder Slug (optional)</span>
+                    <input id="add-slug" class="input mono" type="text" placeholder="auto-generated from torrent name">
+                  </label>
+                </div>
+                <div class="small muted">Paths outside <code>/var/lib/agent-rocko/</code> and <code>/mnt/e/</code> (including <code>C:</code> and <code>..</code> traversal) are strictly refused by preflight and backend guards.</div>
+              </div>
+
+              <hr class="divider">
+
+              <div class="stack">
+                <strong>Seeding Policy</strong>
+                <div id="add-policy-grid" class="policy-grid" role="radiogroup" aria-label="Seeding policy">
+                  <label class="policy-option selected" data-policy="download_only">
+                    <input type="radio" name="add-seeding-policy" value="download_only" checked>
+                    <span class="policy-title">Download Only (Default)</span>
+                    <span class="policy-desc">Verify pieces/SHA-256 and stop automatically at 100%.</span>
+                  </label>
+                  <label class="policy-option" data-policy="seed_until_ratio">
+                    <input type="radio" name="add-seeding-policy" value="seed_until_ratio">
+                    <span class="policy-title">Seed Until Ratio</span>
+                    <span class="policy-desc">Stop automatically at your target share ratio or time cap.</span>
+                  </label>
+                  <label class="policy-option" data-policy="seed_forever">
+                    <input type="radio" name="add-seeding-policy" value="seed_forever">
+                    <span class="policy-title">Seed Forever</span>
+                    <span class="policy-desc">Stay seeding for open-weight model swarms until paused.</span>
+                  </label>
+                </div>
+
+                <div id="add-ratio-fields" class="grid-2" hidden>
+                  <label class="field" for="add-target-ratio">
+                    <span>Target Ratio</span>
+                    <input id="add-target-ratio" class="input tabular" type="number" min="0.1" max="100" step="0.1" value="1.5">
+                  </label>
+                  <label class="field" for="add-max-seed-minutes">
+                    <span>Max Seed Minutes (0 = no time cap)</span>
+                    <input id="add-max-seed-minutes" class="input tabular" type="number" min="0" max="525600" step="15" value="0">
+                  </label>
+                </div>
+              </div>
+
+              <div class="row-between" style="padding-top:4px">
+                <div class="row">
+                  <button id="btn-run-preflight" class="btn" type="button">Run Preflight</button>
+                  <button id="btn-add-paused" class="btn" type="button">Add Paused</button>
+                </div>
+                <button id="btn-start-download" class="btn btn-emerald" type="button">Preflight &amp; Start Download</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="stack">
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">Torrent Preview &amp; File Selection</h3>
+                <span id="preview-badge" class="pill">No preview yet</span>
+              </div>
+              <div id="preview-empty" class="empty-state">
+                <span class="small">Paste a magnet/URL/repo and click <strong>Preview Metadata &amp; Files</strong>, or drop a <code>.torrent</code> file to inspect files, infohash, size, trackers, and web-seeds before downloading.</span>
+              </div>
+              <div id="preview-body" class="stack" hidden>
+                <div class="row-between">
+                  <div id="preview-name" class="item-title"></div>
+                  <span id="preview-v2-pill" class="pill pill-cobalt" hidden>BitTorrent v2</span>
+                </div>
+                <div id="preview-meta" class="meta-strip"></div>
+                <div class="row-between">
+                  <div class="row">
+                    <button id="btn-files-all" class="btn btn-sm" type="button">Select All</button>
+                    <button id="btn-files-none" class="btn btn-sm" type="button">Select None</button>
+                  </div>
+                  <span id="preview-selected-summary" class="small muted tabular"></span>
+                </div>
+                <input id="preview-file-filter" class="input" type="search" placeholder="Filter files (e.g. Q4_K_M, .safetensors)…" aria-label="Filter preview files">
+                <div id="preview-files-list" class="file-list"></div>
+                <div id="preview-trackers-wrap" class="small muted" hidden></div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <h3 class="card-title">Preflight Check</h3>
+                <span id="preflight-badge" class="pill">Not run</span>
+              </div>
+              <div id="preflight-body" class="stack">
+                <span class="small muted">Validates destination path safety (<code>E:</code> / <code>/var/lib/agent-rocko</code>), free disk space, and torrent engine status.</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 3: QUEUE & SEEDING -->
+      <section id="panel-queue" class="tab-panel" role="tabpanel" aria-labelledby="tab-queue" hidden>
+        <div class="grid-4">
+          <div class="stat-card">
+            <span class="stat-label">Total Torrents</span>
+            <span id="stat-total" class="stat-value">0</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Active Downloads</span>
+            <span id="stat-downloading" class="stat-value" style="color:var(--cobalt)">0</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Active Seeds</span>
+            <span id="stat-seeding" class="stat-value" style="color:var(--emerald)">0</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">Queue State</span>
+            <span id="stat-engine" class="stat-value" style="font-size:14px">rev 0</span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row-between">
+            <div class="chip-group" id="queue-status-filters" role="group" aria-label="Filter queue by status">
+              <button type="button" class="chip" data-status="" aria-pressed="true">All</button>
+              <button type="button" class="chip" data-status="downloading" aria-pressed="false">Downloading</button>
+              <button type="button" class="chip" data-status="metadata" aria-pressed="false">Metadata</button>
+              <button type="button" class="chip" data-status="verifying" aria-pressed="false">Verifying</button>
+              <button type="button" class="chip" data-status="seeding" aria-pressed="false">Seeding</button>
+              <button type="button" class="chip" data-status="completed" aria-pressed="false">Completed</button>
+              <button type="button" class="chip" data-status="paused" aria-pressed="false">Paused</button>
+              <button type="button" class="chip" data-status="queued" aria-pressed="false">Queued</button>
+              <button type="button" class="chip" data-status="error" aria-pressed="false">Error</button>
+            </div>
+            <div class="row">
+              <select id="queue-category-filter" class="select" style="width:140px" aria-label="Filter queue by category">
+                <option value="">All Categories</option>
+                <option value="model">Model</option>
+                <option value="dataset">Dataset</option>
+                <option value="media">Media</option>
+                <option value="files">Files</option>
+              </select>
+              <label class="checkbox-label">
+                <input id="queue-auto-refresh" type="checkbox" checked>
+                <span>Auto-refresh</span>
+              </label>
+              <button id="btn-queue-refresh" class="btn btn-sm" type="button">Refresh Queue</button>
+            </div>
+          </div>
+        </div>
+
+        <div id="queue-list" class="stack">
+          <div class="empty-state">
+            <strong>Queue is empty</strong>
+            <span class="small">Add a magnet link, <code>.torrent</code> file, or search catalogs to begin downloading.</span>
+          </div>
+        </div>
+
+        <div id="queue-pagination" class="row-between" hidden>
+          <span id="queue-page-info" class="small muted tabular"></span>
+          <div class="row">
+            <button id="btn-queue-prev" class="btn btn-sm" type="button">Previous</button>
+            <button id="btn-queue-next" class="btn btn-sm" type="button">Next</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 4: SETTINGS & INDEXERS -->
+      <section id="panel-settings" class="tab-panel" role="tabpanel" aria-labelledby="tab-settings" hidden>
+        <div class="grid-2">
+          <form id="settings-form" class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Transfer, Seeding &amp; Storage Settings</h2>
+                <p class="card-desc">Optimistic revision-guarded configuration shared with Agent Rocko tools.</p>
+              </div>
+              <span id="settings-rev-pill" class="pill">rev -</span>
+            </div>
+
+            <div class="grid-2">
+              <label class="field" for="set-seeding-policy">
+                <span>Default Seeding Policy</span>
+                <select id="set-seeding-policy" class="select">
+                  <option value="download_only">download_only (Stop at 100%)</option>
+                  <option value="seed_until_ratio">seed_until_ratio</option>
+                  <option value="seed_forever">seed_forever</option>
+                </select>
+              </label>
+              <label class="field" for="set-target-ratio">
+                <span>Default Target Ratio</span>
+                <input id="set-target-ratio" class="input tabular" type="number" min="0.1" max="100" step="0.1" value="1.5">
+              </label>
+            </div>
+
+            <div class="grid-3">
+              <label class="field" for="set-max-seed-minutes">
+                <span>Default Max Seed Min</span>
+                <input id="set-max-seed-minutes" class="input tabular" type="number" min="0" max="525600" value="0">
+              </label>
+              <label class="field" for="set-dl-cap">
+                <span>Download Cap (KB/s, 0=∞)</span>
+                <input id="set-dl-cap" class="input tabular" type="number" min="0" step="64" value="0">
+              </label>
+              <label class="field" for="set-ul-cap">
+                <span>Upload Cap (KB/s, 0=∞)</span>
+                <input id="set-ul-cap" class="input tabular" type="number" min="0" step="64" value="0">
+              </label>
+            </div>
+
+            <div class="grid-3">
+              <label class="field" for="set-max-active-dl">
+                <span>Max Active Downloads</span>
+                <input id="set-max-active-dl" class="input tabular" type="number" min="1" max="20" value="3">
+              </label>
+              <label class="field" for="set-default-model-preset">
+                <span>Default Model Preset</span>
+                <select id="set-default-model-preset" class="select">
+                  <option value="torrents">torrents (/models/torrents)</option>
+                  <option value="hub">hub (/models/hub)</option>
+                  <option value="lora">lora (/models/lora)</option>
+                  <option value="omni">omni (/models/omni)</option>
+                  <option value="tts">tts (/models/tts)</option>
+                </select>
+              </label>
+              <label class="field" for="set-cache-ttl">
+                <span>Catalog Cache TTL (sec)</span>
+                <input id="set-cache-ttl" class="input tabular" type="number" min="60" max="604800" step="60" value="3600">
+              </label>
+            </div>
+
+            <div class="row">
+              <label class="checkbox-label">
+                <input id="set-dht-enabled" type="checkbox" checked>
+                <span>Enable BitTorrent DHT (Distributed Hash Table)</span>
+              </label>
+            </div>
+
+            <hr class="divider">
+            <strong>Custom Destination Directories (E: / /var/lib/agent-rocko)</strong>
+            <div class="small muted">Models and datasets automatically use the managed <code>/var/lib/agent-rocko/models/</code> folders shown in Runtime Status.</div>
+
+            <div class="grid-2">
+              <label class="field" for="set-dir-media">
+                <span>Custom Media Directory (optional)</span>
+                <input id="set-dir-media" class="input mono" type="text" placeholder="e.g. E:\Media or /mnt/e/Media">
+              </label>
+              <label class="field" for="set-dir-files">
+                <span>Custom Files Directory (optional)</span>
+                <input id="set-dir-files" class="input mono" type="text" placeholder="e.g. E:\Downloads or /mnt/e/Downloads">
+              </label>
+            </div>
+
+            <div class="row-between">
+              <button id="btn-settings-reload" class="btn" type="button">Reload</button>
+              <button id="btn-settings-save" class="btn btn-primary" type="submit">Save Settings</button>
+            </div>
+          </form>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <h2 class="card-title">Runtime &amp; Storage Status</h2>
+                <p class="card-desc">Engine readiness (<code>libtorrent</code> / <code>websockets</code>) and resolved portable storage roots.</p>
+              </div>
+              <button id="btn-runtime-refresh" class="btn btn-sm" type="button">Check Runtime</button>
+            </div>
+            <div id="runtime-details" class="stack">
+              <span class="small muted">Waiting for host initialization…</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h2 class="card-title">Custom Indexers &amp; Feeds (Torznab / Prowlarr / Jackett / RSS / Atom)</h2>
+              <p class="card-desc">Add standard Torznab XML/JSON endpoints or RSS/Atom feeds. Localhost endpoints require explicit opt-in.</p>
+            </div>
+            <div class="row">
+              <span id="feeds-rev-pill" class="pill">rev -</span>
+              <button id="btn-feeds-reload" class="btn btn-sm" type="button">Reload Feeds</button>
+            </div>
+          </div>
+
+          <form id="feed-form" class="stack">
+            <input id="feed-id" type="hidden" value="">
+            <div class="grid-3">
+              <label class="field" for="feed-name">
+                <span>Indexer Name</span>
+                <input id="feed-name" class="input" type="text" placeholder="e.g. Local Prowlarr or LinuxTracker RSS" required>
+              </label>
+              <label class="field" for="feed-kind">
+                <span>Feed Type</span>
+                <select id="feed-kind" class="select">
+                  <option value="torznab">Torznab (Prowlarr / Jackett)</option>
+                  <option value="rss">RSS / Atom Feed</option>
+                </select>
+              </label>
+              <label class="field" for="feed-api-key">
+                <span>API Key (optional)</span>
+                <input id="feed-api-key" class="input mono" type="password" placeholder="Optional Torznab apikey" autocomplete="off">
+              </label>
+            </div>
+
+            <div class="row">
+              <div class="grow">
+                <label class="field" for="feed-url">
+                  <span>Feed / Endpoint URL</span>
+                  <input id="feed-url" class="input mono" type="url" placeholder="https://example.org/rss.xml or http://127.0.0.1:9696/1/api" required>
+                </label>
+              </div>
+            </div>
+
+            <div class="row-between">
+              <div class="row">
+                <label class="checkbox-label">
+                  <input id="feed-enabled" type="checkbox" checked>
+                  <span>Enabled in Search</span>
+                </label>
+                <label class="checkbox-label">
+                  <input id="feed-allow-localhost" type="checkbox">
+                  <span>Allow localhost / private host (Prowlarr / Jackett)</span>
+                </label>
+              </div>
+              <div class="row">
+                <button id="btn-feed-cancel" class="btn btn-ghost btn-sm" type="button" hidden>Cancel Edit</button>
+                <button id="btn-feed-save" class="btn btn-primary" type="submit">Add Indexer</button>
+              </div>
+            </div>
+          </form>
+
+          <hr class="divider">
+
+          <div id="feeds-list" class="stack">
+            <div class="empty-state">
+              <span class="small">No custom indexers configured yet. Add a Torznab, RSS, or Atom feed above.</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast-region" class="toast-region" aria-live="polite" aria-atomic="false"></div>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,56 @@
+"""SHA-256 verification and careful file removal."""
+from __future__ import annotations
+
+import hashlib
+import os
+from pathlib import Path
+
+import paths
+
+
+def expected_hash(path: str, hashes: dict) -> str:
+    """Match a torrent path (which may carry a root folder) against a repo manifest."""
+    if path in hashes:
+        return hashes[path]
+    tail = path.split("/", 1)[-1]
+    return hashes.get(tail, "")
+
+
+def verify_files(base: str, files: list, selected: list) -> str:
+    wanted = [f for f in files if not selected or f["index"] in selected]
+    checked = [f for f in wanted if f.get("sha256")]
+    if not checked:
+        return "not_available"
+    for item in checked:
+        digest = hashlib.sha256()
+        try:
+            with open(paths.child(Path(base), item["path"]), "rb") as handle:
+                while chunk := handle.read(1 << 20):
+                    digest.update(chunk)
+        except (OSError, paths.PathError):
+            return "failed"
+        if digest.hexdigest() != item["sha256"].lower():
+            return "failed"
+    return "verified" if len(checked) == len(wanted) else "partial"
+
+
+def delete_files(base: str, files: list) -> int:
+    """Delete only the torrent's own files, then any folders left empty. Never rmtree."""
+    root = paths.resolve_destination(base)
+    removed, parents = 0, {root}
+    for item in files:
+        target = root / item["path"]
+        try:
+            paths.child(root, item["path"])
+            if target.is_file() and not target.is_symlink():
+                target.unlink()
+                removed += 1
+                parents.update(p for p in target.parents if root in p.parents)
+        except (OSError, paths.PathError):
+            continue
+    for folder in sorted(parents, key=lambda p: len(p.parts), reverse=True):
+        try:
+            os.rmdir(folder)
+        except OSError:
+            pass
+    return removed
