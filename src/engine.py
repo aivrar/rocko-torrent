@@ -269,17 +269,24 @@ class Worker:
 
 def main(db_path: str) -> int:
     lock = _lock(db_path)
-    lt = load_libtorrent()
-    if lock is None or lt is None:
+    if lock is None:
         return 0
-    con = db.connect(db_path)
-    worker, idle_since = Worker(con, lt), time.monotonic()
-    while time.monotonic() - idle_since < IDLE_EXIT:
-        if worker.tick():
-            idle_since = time.monotonic()
-        time.sleep(1)
-    lock.close()
-    return 0
+    try:
+        lt = load_libtorrent()
+        if lt is None:
+            return 0
+        con = db.connect(db_path)
+        try:
+            worker, idle_since = Worker(con, lt), time.monotonic()
+            while time.monotonic() - idle_since < IDLE_EXIT:
+                if worker.tick():
+                    idle_since = time.monotonic()
+                time.sleep(1)
+        finally:
+            con.close()
+        return 0
+    finally:
+        lock.close()
 
 
 if __name__ == "__main__":

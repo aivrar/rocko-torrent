@@ -32,10 +32,13 @@ DEFAULT_SETTINGS = {
 
 def connect(path: str, read_only: bool = False) -> sqlite3.Connection:
     if read_only:
+        con: sqlite3.Connection | None = None
         try:
             con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10, isolation_level=None)
             con.execute("SELECT 1 FROM torrents LIMIT 1")
         except sqlite3.OperationalError:  # nothing saved yet
+            if con is not None:
+                con.close()
             con = sqlite3.connect(":memory:", isolation_level=None)
             con.executescript(SCHEMA)
     else:
