@@ -1,41 +1,83 @@
-# Rocko Torrent
+<div align="center">
+  <a href="https://agentrocko.com/">
+    <img src="docs/assets/hero.png" alt="Rocko Torrent — Official Agent Rocko App" width="100%" />
+  </a>
 
-Tier 2 Rocko App for downloading BitTorrent files and AI model torrents, with optional seeding.
-Only download and share content you have the right to.
+  <h1>Rocko Torrent</h1>
 
-## Setup
-Python 3.13.2 with `libtorrent==2.1.3` and `websockets==15.0.1`. Without libtorrent you can still
-search, preview and queue; `runtime_status` and `preflight` say what is missing.
+  <p><strong>BitTorrent & open-weight AI model downloader for Agent Rocko: PirateFace, NostrFace NIP-35, AcademicTorrents, Internet Archive, Torznab/RSS, standalone magnets, and optional seeding.</strong></p>
 
-## Adding a torrent
-Use a magnet link, a `.torrent` file (base64) or URL, `author/model`, or `pirateface://author/model`.
+  <p>
+    <a href="https://github.com/aivrar/rocko-torrent/releases/latest"><img src="https://img.shields.io/github/v/release/aivrar/rocko-torrent?style=flat-square&color=3159ff" alt="Latest Release" /></a>
+    <a href="https://github.com/aivrar/AgentRocko"><img src="https://img.shields.io/badge/Agent%20Rocko-App%20v1.5-3159ff?style=flat-square" alt="Agent Rocko App" /></a>
+    <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-22c55e?style=flat-square" alt="MIT License" /></a>
+    <a href="https://github.com/aivrar/rocko-torrent/wiki"><img src="https://img.shields.io/badge/docs-Wiki-0ea5e9?style=flat-square" alt="App Wiki" /></a>
+  </p>
 
-| Category | Folder (a per-torrent subfolder is added) |
-|---|---|
-| `model` | `/var/lib/agent-rocko/models/{torrents,hub,lora,omni,tts}` |
-| `dataset` | `/var/lib/agent-rocko/models/hf_datasets` |
-| `media`, `files` | app `data/downloads/`, or your folder on `E:` |
+  <p>
+    <a href="https://github.com/aivrar/AgentRocko"><strong>Agent Rocko Hub</strong></a> ·
+    <a href="https://agentrocko.com/"><strong>Website</strong></a> ·
+    <a href="https://agentrocko.com/manual/"><strong>User Manual</strong></a> ·
+    <a href="https://github.com/aivrar/rocko-torrent/wiki"><strong>App Wiki</strong></a> ·
+    <a href="https://github.com/aivrar/rocko-torrent/releases"><strong>Releases (<code>v0.1.0</code>)</strong></a> ·
+    <a href="https://agentrocko.com/projects/#rocko-apps"><strong>All 7 Rocko Apps</strong></a>
+  </p>
+</div>
 
-Custom folders must be on `E:` (`E:\...` or `/mnt/e/...`), under Rocko's `models`, or under this
-app's `data/downloads`. `C:`, `..` and symlink escapes are refused.
+---
 
-## Seeding
-- `download_only` (default): stops at 100%. BitTorrent still uploads pieces while downloading.
-- `seed_until_ratio`: stops at `target_ratio`, or after `max_seed_minutes` if that is above 0.
-- `seed_forever`: until you pause or stop it.
+## What It Does
 
-Downloads and seeding run in a background worker that exits after 60 s with nothing to do.
-It does not restart by itself after a reboot; opening the queue (`torrent_list`) resumes it.
+**Rocko Torrent** (`v0.1.0`) is a Tier 2 [**Agent Rocko**](https://github.com/aivrar/AgentRocko) app for searching and downloading open-weight AI models, datasets, and general BitTorrent files with optional seeding and strict portable-storage safety. *Only download and share content you have the right to.*
 
-SHA-256 is checked only for files with a published hash (PirateFace). Other torrents rely on
-BitTorrent piece hashes.
+- **AI Model & Open Archive Search:** Built-in connectors for **PirateFace**, **NostrFace** (NIP-35 relay), **AcademicTorrents** (24 h cached database), **Internet Archive**, and custom **Torznab/RSS** feeds (no HTML scraping; rate-limited ≥ 1 s per host; SSRF-protected with optional `allow_localhost` for Prowlarr/Jackett).
+- **Direct Add Without Search:** Paste any standalone `magnet:?` URI, `.torrent` file/URL, `author/model`, or `pirateface://author/model`.
+- **Optional Seeding Policies:** Choose `download_only` (default — stops at 100%), `seed_until_ratio` (stops at target ratio or max seed minutes), or `seed_forever`.
+- **Safe Portable Storage & Integrity:** Models route directly into Agent Rocko's models tree, datasets into `hf_datasets`, and general media/files into `data/downloads/` or a validated folder on `E:`. `C:`, `..`, and symlink escapes are refused; SHA-256 is verified for files with published hashes (PirateFace).
 
-## Search
-Public APIs, the NostrFace relay, the AcademicTorrents database dump (cached 24 h), Internet
-Archive, and your Torznab/RSS feeds. No HTML scraping; at least 1 s between requests to a host.
+## Install in Agent Rocko
 
-Feed API keys are stored unencrypted in the app database and never returned by any tool. Private
-network addresses are refused; `allow_localhost` permits loopback only (local Prowlarr/Jackett).
+1. Download or launch [**Agent Rocko**](https://github.com/aivrar/AgentRocko/releases/latest) ([agentrocko.com](https://agentrocko.com/)).
+2. Open **Apps → Discover**, search `rocko-torrent` (or `topic:agent-rocko-app`), and click **Install**.
+3. Click **Open in Canvas** to search model catalogs, paste magnet links, or manage seeding.
 
-## Tests
-`python -m pytest -v rocko-torrent/tests` (offline).
+## Storage & Runtime
+
+- **Runtime:** Portable Python 3.13 with `libtorrent==2.1.3` and `websockets==15.0.1`. Without `libtorrent`, search, preview, and queue management still work (`runtime_status` and `preflight` report any missing runtime).
+- **Destination folders:**
+  - `model` → `/var/lib/agent-rocko/models/{torrents,hub,lora,omni,tts}`
+  - `dataset` → `/var/lib/agent-rocko/models/hf_datasets`
+  - `media`, `files` → app `data/downloads/`, or your chosen folder on `E:`
+
+## Agent Tools Exposed
+
+`runtime_status`, `preflight`, `search_catalogs`, `lookup_pirateface`, `parse_torrent`, `torrent_add`, `torrent_list`, `torrent_control`, `settings_get`, `settings_save`, `feed_list`, `feed_save`, `feed_delete`.
+
+## Offline Tests
+
+```bash
+python -m pytest -v tests
+```
+
+---
+
+## Part of the Agent Rocko Ecosystem
+
+This app is built for [**Agent Rocko**](https://github.com/aivrar/AgentRocko) — an open-source, MIT-licensed local-first multi-agent AI desktop workspace for Windows and Linux. Install any official app directly from **Apps → Discover** inside Agent Rocko or browse [`topic:agent-rocko-app`](https://github.com/topics/agent-rocko-app).
+
+| Project | Version | What It Does | Links |
+| --- | --- | --- | --- |
+| [**Agent Rocko**](https://github.com/aivrar/AgentRocko) | **Core Hub** | Local-first multi-agent AI desktop workspace (Windows & Linux), Canvas apps & GPU creative studios | [Website](https://agentrocko.com/) · [Wiki](https://github.com/aivrar/AgentRocko/wiki) · [Windows `.exe`](https://github.com/aivrar/AgentRocko/releases/latest) |
+| [**Rocko App Manager**](https://github.com/aivrar/rocko-app-manager) | `v1.2.0` | Starter hub & visual App Builder — pin apps, wrap GitHub repos, design `rocko-app.json` blueprints | [Wiki](https://github.com/aivrar/rocko-app-manager/wiki) · [Releases](https://github.com/aivrar/rocko-app-manager/releases) |
+| [**Rocko DAW**](https://github.com/aivrar/rocko-daw) | `v0.2.3` | AI-native multi-track DAW — Web Audio synth, piano roll, MIDI, FluidSynth WAV, ACE Music V1 Flash | [Wiki](https://github.com/aivrar/rocko-daw/wiki) · [Releases](https://github.com/aivrar/rocko-daw/releases) |
+| [**Rocko 3D Studio**](https://github.com/aivrar/rocko-3d-studio) | `v0.1.0` | Image-to-3D GLB/PBR asset generator wrapping `microsoft/TRELLIS.2` with Canvas 3D preview | [Wiki](https://github.com/aivrar/rocko-3d-studio/wiki) · [Releases](https://github.com/aivrar/rocko-3d-studio/releases) |
+| [**Rocko LoRA Studio**](https://github.com/aivrar/rocko-lora-studio) | `v0.1.0` | Flux, Wan 2.1, and SDXL LoRA training studio wrapping `ostris/ai-toolkit` with captioning | [Wiki](https://github.com/aivrar/rocko-lora-studio/wiki) · [Releases](https://github.com/aivrar/rocko-lora-studio/releases) |
+| [**Rocko Talking Studio**](https://github.com/aivrar/rocko-talking-studio) | `v0.1.0` | Audio-driven lip-sync talking-head video studio wrapping `TMElyralab/MuseTalk` + native TTS | [Wiki](https://github.com/aivrar/rocko-talking-studio/wiki) · [Releases](https://github.com/aivrar/rocko-talking-studio/releases) |
+| **Rocko Torrent** *(this app)* | `v0.1.0` | BitTorrent & open-weight AI model downloader — PirateFace, NostrFace, AcademicTorrents, magnets & optional seeding | [Wiki](https://github.com/aivrar/rocko-torrent/wiki) · [Releases](https://github.com/aivrar/rocko-torrent/releases) |
+| [**Rocko Train Studio**](https://github.com/aivrar/rocko-train-studio) | `v0.1.0` | Full-spectrum local trainer — LLM QLoRA/GRPO, VLM, ACE-Step 1.5, TTS, Whisper, diffusion & GGUF export | [Wiki](https://github.com/aivrar/rocko-train-studio/wiki) · [Releases](https://github.com/aivrar/rocko-train-studio/releases) |
+
+> **Explore more:** [agentrocko.com](https://agentrocko.com/) · [User Manual](https://agentrocko.com/manual/) · [All Projects](https://agentrocko.com/projects/) · [Rocko Apps Guide](https://github.com/aivrar/AgentRocko/wiki/Rocko-Apps)
+
+## License
+
+MIT — see [LICENSE](LICENSE).
