@@ -123,7 +123,7 @@ class ContractTests(unittest.TestCase):
     def test_manifest_contract(self):
         assert [t["name"] for t in MANIFEST["tools"]] == NAMES
         assert (MANIFEST["schema_version"], MANIFEST["app_id"], MANIFEST["version"], MANIFEST["tier"]) == (
-            1, "rocko-torrent", "0.1.0", 2)
+            1, "rocko-torrent", "0.1.1", 2)
         assert MANIFEST["isolate_from_shared"] is True and MANIFEST["uses_rocko_components"] == []
         assert MANIFEST["permissions"] == ["data.read", "data.write", "network"]
         assert MANIFEST["source"] == {"kind": "local"}
