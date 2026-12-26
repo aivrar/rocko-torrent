@@ -35,7 +35,7 @@ MANIFEST = json.loads((APP / "rocko-app.json").read_text("utf-8"))
 TOOLS = {t["name"]: t for t in MANIFEST["tools"]}
 NAMES = ["runtime_status", "preflight", "search_catalogs", "lookup_pirateface", "parse_torrent",
          "torrent_add", "torrent_list", "torrent_control", "settings_get", "settings_save",
-         "feed_list", "feed_save", "feed_delete"]
+         "feed_list", "feed_save", "feed_delete", "gguf_safety_scan"]
 HASH = "a" * 40
 MAGNET = f"magnet:?xt=urn:btih:{HASH}&dn=Demo+Model&tr=udp%3A%2F%2Ft.example%3A80&ws=https%3A%2F%2Fw.example%2F"
 
@@ -123,7 +123,7 @@ class ContractTests(unittest.TestCase):
     def test_manifest_contract(self):
         assert [t["name"] for t in MANIFEST["tools"]] == NAMES
         assert (MANIFEST["schema_version"], MANIFEST["app_id"], MANIFEST["version"], MANIFEST["tier"]) == (
-            1, "rocko-torrent", "0.1.1", 2)
+            1, "rocko-torrent", "0.1.2", 2)
         assert MANIFEST["isolate_from_shared"] is True and MANIFEST["uses_rocko_components"] == []
         assert MANIFEST["permissions"] == ["data.read", "data.write", "network"]
         assert MANIFEST["source"] == {"kind": "local"}
@@ -400,7 +400,9 @@ FAKE_LT = SimpleNamespace(
 class EngineTests(SandboxTestCase):
     def start(self, **args):
         tid = self.add(**args)["torrent_id"]
-        worker = engine.Worker(db.connect(self.sandbox.db), FAKE_LT, Session())
+        con = db.connect(self.sandbox.db)
+        self.addCleanup(con.close)
+        worker = engine.Worker(con, FAKE_LT, Session())
         worker.tick()
         worker.tick()
         return tid, worker, worker.session.handles[0]
@@ -445,11 +447,13 @@ class EngineTests(SandboxTestCase):
         dest = Path(self.add()["destination_dir"])
         dest.mkdir(parents=True)
         (dest / "demo").symlink_to(self.tmp_path)
-        worker = engine.Worker(db.connect(self.sandbox.db), FAKE_LT, Session())
+        con = db.connect(self.sandbox.db)
+        self.addCleanup(con.close)
+        worker = engine.Worker(con, FAKE_LT, Session())
         worker.tick()
         worker.tick()
         assert not worker.session.handles
-        assert db.torrents(db.connect(self.sandbox.db))[0]["status"] == "error"
+        assert db.torrents(con)[0]["status"] == "error"
 
     def run_padded(self, source_type, value, names, selected):
         """Add, then let the engine see a torrent with a padding file between a and b."""
@@ -460,10 +464,12 @@ class EngineTests(SandboxTestCase):
         added = self.call("torrent_add", {"source_type": source_type, "value": value, "category": "model",
                                           "selected_files": selected})
         assert added["ok"], added
-        worker = engine.Worker(db.connect(self.sandbox.db), lt, Session())
+        con = db.connect(self.sandbox.db)
+        self.addCleanup(con.close)
+        worker = engine.Worker(con, lt, Session())
         worker.tick()
         worker.tick()
-        files = db.torrents(db.connect(self.sandbox.db))[0]["files"]
+        files = db.torrents(con)[0]["files"]
         return worker.session.handles[0].priorities, {f["path"]: f["index"] for f in files}
 
     def test_selection_skips_padding_files(self):
@@ -562,6 +568,30 @@ class ConnectorTests(SandboxTestCase):
     def test_unsafe_xml_is_refused(self):
         with self.assertRaises(connectors.FetchError):
             connectors.parse_xml(b'<!DOCTYPE a [<!ENTITY x "y">]><a>&x;</a>')
+
+
+class GGUFSafetyTests(SandboxTestCase):
+    def test_gguf_safety_scan_clean_suspicious_and_bad_header(self):
+        folder = self.sandbox.drive / "models"
+        folder.mkdir()
+        path = folder / "model.gguf"
+        path.write_bytes(b"GGUF" + __import__("struct").pack("<IQQ", 3, 0, 1) +
+                         __import__("struct").pack("<Q", len(b"general.name")) + b"general.name" +
+                         __import__("struct").pack("<I", 8) + __import__("struct").pack("<Q", 4) + b"safe")
+        result = self.call("gguf_safety_scan", {"path": str(path)})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["status"], "clean")
+        path.write_bytes(b"GGUF" + __import__("struct").pack("<IQQ", 3, 0, 1) +
+                         __import__("struct").pack("<Q", len(b"tokenizer.chat_template")) + b"tokenizer.chat_template" +
+                         __import__("struct").pack("<I", 8) + __import__("struct").pack("<Q", 8) + b"{{7*7}}x")
+        result = self.call("gguf_safety_scan", {"path": str(path)})
+        self.assertEqual(result["status"], "suspicious")
+        self.assertIn("chat_template_expression", result["findings"])
+        path.write_bytes(b"NOPE")
+        self.assertEqual(self.call("gguf_safety_scan", {"path": str(path)})["status"], "rejected")
+        outside = self.tmp_path / "outside.gguf"
+        outside.write_bytes(b"NOPE")
+        self.assertFalse(self.call("gguf_safety_scan", {"path": str(outside)})["ok"])
 
 
 if __name__ == "__main__":

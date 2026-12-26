@@ -81,6 +81,7 @@ const state = {
   },
   openPolicyEditorId: null,
   openRemoveConfirmId: null,
+  ggufScanResults: {},
   // Settings & Indexers
   settings: null,
   settingsRevision: null,
@@ -1480,6 +1481,21 @@ function buildTorrentCard(t) {
     );
   }
 
+  if (t.category === 'model' && isCompleted) {
+    actionBtns.push(el('button', {
+      type: 'button', className: 'btn btn-sm', text: 'Scan GGUF',
+      onClick: async () => {
+        try {
+          state.ggufScanResults[id] = await api('gguf_safety_scan', { torrent_id: id });
+          renderQueueList();
+        } catch (error) {
+          state.ggufScanResults[id] = { status: 'rejected', error: error.message || 'scan failed' };
+          renderQueueList();
+        }
+      },
+    }));
+  }
+
   actionBtns.push(
     el('button', {
       type: 'button',
@@ -1520,6 +1536,7 @@ function buildTorrentCard(t) {
         t.category ? el('span', { className: 'pill', text: t.category }) : null,
         el('span', { className: 'pill', text: policyText }),
         shaStatus ? el('span', { className: `pill ${shaPillTone(shaStatus)}`, text: `SHA-256: ${shaStatus}` }) : null,
+        state.ggufScanResults[id] ? el('span', { className: `pill ${state.ggufScanResults[id].suspicious ? 'pill-danger' : 'pill-emerald'}`, text: `GGUF: ${state.ggufScanResults[id].status}` }) : null,
       ]),
       el('div', { className: 'row' }, actionBtns),
     ]),
@@ -2263,6 +2280,14 @@ function wireEvents() {
     state.queue.category_filter = e.target.value || '';
     state.queue.offset = 0;
     refreshQueue();
+  });
+  $('btn-gguf-scan').addEventListener('click', async () => {
+    const path = $('gguf-scan-path').value.trim();
+    const output = $('gguf-scan-result');
+    if (!path) { output.textContent = 'Enter a downloaded GGUF file path.'; return; }
+    output.textContent = 'Scanning metadata…';
+    try { output.textContent = JSON.stringify(await api('gguf_safety_scan', { path }), null, 2); }
+    catch (error) { output.textContent = `Scan failed: ${error.message || 'request error'}`; }
   });
   $('btn-queue-refresh').addEventListener('click', () => refreshQueue());
   $('btn-queue-prev').addEventListener('click', () => {

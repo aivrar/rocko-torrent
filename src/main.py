@@ -16,7 +16,7 @@ import service  # noqa: E402
 MANIFEST = json.loads((Path(__file__).resolve().parent.parent / "rocko-app.json").read_text("utf-8"))
 SCHEMAS = {t["name"]: t["input_schema"] for t in MANIFEST["tools"]}
 WRITES = frozenset({"torrent_add", "torrent_control", "settings_save", "feed_save", "feed_delete"})
-MAX_OUTPUT = 39_000
+MAX_OUTPUT = 34_000
 TYPES = {"object": dict, "array": list, "string": str, "boolean": bool, "integer": int,
          "number": (int, float)}
 

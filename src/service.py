@@ -6,6 +6,7 @@ import binascii
 import importlib.metadata
 import json
 import platform
+from pathlib import Path
 import shutil
 import time
 import uuid
@@ -14,6 +15,7 @@ from urllib.parse import urlsplit
 import connectors
 import db
 import engine
+import gguf_safety
 import magnet as mg
 import paths
 import search
@@ -267,6 +269,43 @@ def _view(row: dict, alive: bool) -> dict:
         if out["status"] in LIVE:
             out["status"] = "queued"
     return out
+
+
+def _scan_gguf_path(raw: str) -> dict:
+    target = Path(raw)
+    if not target.is_absolute(): raise ToolError("gguf.invalid_path", "path must be absolute.")
+    try:
+        parent = paths.resolve_destination(str(target.parent))
+        target = paths.child(parent, target.name)
+    except (paths.PathError, OSError) as exc:
+        raise ToolError("gguf.invalid_path", str(exc)) from exc
+    if not target.is_file() or target.is_symlink() or target.suffix.lower() != ".gguf":
+        raise ToolError("gguf.invalid_path", "path must be a regular .gguf file in an allowed storage folder.")
+    return {"path": str(target), **gguf_safety.scan(target)}
+
+
+def gguf_safety_scan(env: Env, a: dict) -> dict:
+    if "path" in a:
+        result = _scan_gguf_path(a["path"])
+        return {**result, "files_scanned": 1, "scans": [{k: result[k] for k in ("path", "valid_gguf", "suspicious", "status", "findings")}]}
+    torrent_id = a.get("torrent_id")
+    if not torrent_id: raise ToolError("torrent.bad_field", "path or torrent_id is required.")
+    row = db.torrent(env.con, torrent_id)
+    if row is None or row.get("desired") == "removed": raise ToolError("torrent.not_found", "no such torrent")
+    if row.get("category") != "model": raise ToolError("gguf.invalid_torrent", "GGUF scanning is available for model torrents.")
+    if not row.get("complete"): raise ToolError("torrent.not_complete", "wait for the download to finish before scanning GGUF files.")
+    scans = []
+    base = row.get("destination_dir", "")
+    for item in (row.get("files") or [])[:500]:
+        rel = item.get("path", "") if isinstance(item, dict) else ""
+        if not isinstance(rel, str) or not rel.lower().endswith(".gguf"): continue
+        try: result = _scan_gguf_path(str(paths.child(paths.resolve_destination(base), rel)))
+        except (paths.PathError, ToolError, OSError): continue
+        scans.append({k: result[k] for k in ("path", "valid_gguf", "suspicious", "status", "findings")})
+        if len(scans) >= 50: break
+    status = "no_gguf" if not scans else "suspicious" if any(x["suspicious"] for x in scans) else "clean"
+    if scans and any(x["status"] == "rejected" for x in scans) and status == "clean": status = "rejected"
+    return {"torrent_id": torrent_id, "files_scanned": len(scans), "suspicious": any(x["suspicious"] for x in scans), "status": status, "scans": scans}
 
 
 def torrent_list(env: Env, a: dict) -> dict:
