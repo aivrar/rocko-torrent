@@ -70,8 +70,9 @@ def invoke(tool: str, arguments: dict, context: dict) -> dict:
         read_only = bool(context.get("read_only"))
         if read_only and tool in WRITES:
             return _error("torrent.read_only", "this call is read-only")
-        db_path = str(context["db_path"])
-        con = db.connect(db_path, read_only)
+        raw_db_path = str(context["db_path"])
+        db_path = db.resolve_db_path(raw_db_path)
+        con = db.connect(raw_db_path, read_only)
         try:
             env = service.Env(con, Path(db_path).parent, db_path, read_only)
             result = getattr(service, tool)(env, args)

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import json
+from pathlib import Path
 import sqlite3
 
 SCHEMA = """
@@ -30,11 +31,59 @@ DEFAULT_SETTINGS = {
 }
 
 
+def resolve_db_path(host_db_path: str) -> str:
+    """Keep rocko-torrent's high-frequency engine state separate from Rocko host's app.sqlite3."""
+    p = Path(host_db_path)
+    if p.name == "app.sqlite3":
+        return str(p.with_name("torrents.sqlite3"))
+    return host_db_path
+
+
+def _migrate_legacy_tables(legacy_path: Path, target_con: sqlite3.Connection) -> None:
+    if not legacy_path.is_file():
+        return
+    try:
+        src = sqlite3.connect(f"file:{legacy_path}?mode=ro", uri=True, timeout=10)
+    except sqlite3.OperationalError:
+        return
+    try:
+        tables = {r[0] for r in src.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if not ({"meta", "torrents", "feeds"} & tables):
+            return
+        with tx(target_con):
+            if "meta" in tables:
+                for key, val in src.execute("SELECT key, value FROM meta").fetchall():
+                    target_con.execute("INSERT OR IGNORE INTO meta (key, value) VALUES (?,?)", (key, val))
+            if "torrents" in tables:
+                for row in src.execute(
+                    "SELECT id, infohash, category, revision, added_ns, data, stats, torrent_blob FROM torrents"
+                ).fetchall():
+                    target_con.execute(
+                        "INSERT OR IGNORE INTO torrents (id, infohash, category, revision, added_ns, data, stats, torrent_blob) VALUES (?,?,?,?,?,?,?,?)",
+                        row,
+                    )
+            if "feeds" in tables:
+                for row in src.execute("SELECT id, revision, data FROM feeds").fetchall():
+                    target_con.execute("INSERT OR IGNORE INTO feeds (id, revision, data) VALUES (?,?,?)", row)
+    except sqlite3.OperationalError:
+        pass
+    finally:
+        src.close()
+
+
 def connect(path: str, read_only: bool = False) -> sqlite3.Connection:
+    legacy_path: Path | None = None
+    if path != ":memory:":
+        resolved = resolve_db_path(path)
+        if resolved != path:
+            legacy_path = Path(path)
+            path = resolved
     if read_only:
         con: sqlite3.Connection | None = None
         try:
-            con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10, isolation_level=None)
+            open_target = path if Path(path).is_file() else (str(legacy_path) if legacy_path and legacy_path.is_file() else path)
+            con = sqlite3.connect(f"file:{open_target}?mode=ro", uri=True, timeout=30, isolation_level=None)
+            con.execute("PRAGMA busy_timeout=30000")
             con.execute("SELECT 1 FROM torrents LIMIT 1")
         except sqlite3.OperationalError:  # nothing saved yet
             if con is not None:
@@ -42,8 +91,18 @@ def connect(path: str, read_only: bool = False) -> sqlite3.Connection:
             con = sqlite3.connect(":memory:", isolation_level=None)
             con.executescript(SCHEMA)
     else:
-        con = sqlite3.connect(path, timeout=10, isolation_level=None)
+        existed = path != ":memory:" and Path(path).is_file()
+        con = sqlite3.connect(path, timeout=30, isolation_level=None)
+        con.execute("PRAGMA busy_timeout=30000")
+        if path != ":memory:":
+            try:
+                con.execute("PRAGMA journal_mode=WAL")
+                con.execute("PRAGMA synchronous=NORMAL")
+            except sqlite3.OperationalError:
+                pass
         con.executescript(SCHEMA)
+        if not existed and legacy_path is not None:
+            _migrate_legacy_tables(legacy_path, con)
     con.row_factory = sqlite3.Row
     return con
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+import sqlite3
 import subprocess
 import sys
 import time
@@ -88,6 +89,10 @@ class Worker:
             "download_rate_limit": settings["max_download_kbps"] * 1024,
             "upload_rate_limit": settings["max_upload_kbps"] * 1024,
             "enable_dht": bool(settings["enable_dht"]),
+            # Avoid libtorrent 2.x mmap_disk_io caching 10s of GB of model files into VM RAM.
+            "disk_write_mode": 0,
+            "disk_io_write_mode": 2,
+            "disk_io_read_mode": 2,
         }
         if pack != self._applied:
             self.session.apply_settings(pack)
@@ -164,7 +169,14 @@ class Worker:
         entry = self.handles.get(row["torrent_id"])
         if entry:
             entry["handle"].pause()
-        self._save(row, {"status": status, "download_bps": 0, "upload_bps": 0, "peers": 0, "seeds": 0})
+        if (
+            row.get("status") != status
+            or row.get("download_bps")
+            or row.get("upload_bps")
+            or row.get("peers")
+            or row.get("seeds")
+        ):
+            self._save(row, {"status": status, "download_bps": 0, "upload_bps": 0, "peers": 0, "seeds": 0})
 
     def _save(self, row: dict, changes: dict) -> None:
         with db.tx(self.con):
@@ -203,10 +215,16 @@ class Worker:
                     slots -= 1
                 busy = True
                 self._step(row, recheck)
+            except sqlite3.OperationalError:
+                # Transient SQLite lock contention under heavy I/O: keep handle alive and retry next tick.
+                busy = True
             except Exception as exc:  # one bad torrent must not stop the rest
                 self._drop(row["torrent_id"])
-                self._save(row, {"status": "error", "error": str(exc)[:200], "download_bps": 0,
-                                 "upload_bps": 0, "verify_done": row.get("verify_requested", 0)})
+                try:
+                    self._save(row, {"status": "error", "error": str(exc)[:200], "download_bps": 0,
+                                     "upload_bps": 0, "verify_done": row.get("verify_requested", 0)})
+                except sqlite3.OperationalError:
+                    pass
         return busy
 
     def _step(self, row: dict, recheck: bool) -> None:

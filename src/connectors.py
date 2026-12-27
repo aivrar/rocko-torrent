@@ -177,7 +177,26 @@ def pirateface_lookup(ctx: Ctx, repo: str) -> dict:
         files.append({"path": str(item.get("path") or "")[:300],
                       "size_bytes": _int(item.get("size") or item.get("size_bytes")),
                       "sha256": sha if re.fullmatch(r"[0-9a-f]{64}", sha) else ""})
-    quants = [str(q.get("name") if isinstance(q, dict) else q)[:40] for q in data.get("quants") or []]
+    quants: list[str] = []
+    for q in data.get("quants") or []:
+        label = ""
+        if isinstance(q, str):
+            label = q.strip()
+        elif isinstance(q, dict):
+            raw_name = q.get("name") or q.get("label") or q.get("id")
+            if isinstance(raw_name, str) and raw_name.strip():
+                label = raw_name.strip()
+            else:
+                for qf in q.get("files") or []:
+                    qpath = str((qf or {}).get("path") or "")
+                    m_q = re.search(r"(?:^|/)(UD-[A-Za-z0-9_]+|[IQF]\d+_[A-Za-z0-9_]+|BF16|F16|F32|INT\d+)(?:[/.-]|$)", qpath)
+                    if m_q:
+                        label = m_q.group(1)
+                        break
+                if not label and isinstance(q.get("quant"), str) and q["quant"].strip():
+                    label = q["quant"].strip()[:16]
+        if label and label not in quants:
+            quants.append(label[:40])
     torrent = str(data.get("torrent") or "")
     return {
         "repo_id": str(data.get("repoId") or repo), "revision": str(data.get("revision") or ""),

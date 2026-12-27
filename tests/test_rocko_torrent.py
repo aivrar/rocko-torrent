@@ -593,6 +593,60 @@ class GGUFSafetyTests(SandboxTestCase):
         outside.write_bytes(b"NOPE")
         self.assertFalse(self.call("gguf_safety_scan", {"path": str(outside)})["ok"])
 
+    def test_gguf_safety_scan_allows_benign_chat_template_and_large_vocab(self):
+        import struct
+        folder = self.sandbox.drive / "models"
+        folder.mkdir(exist_ok=True)
+        path = folder / "clean_large.gguf"
+        tpl = b"{% for m in messages %}{{ m.content }}{% endfor %}"
+        tok_item = b"{{tok}}"
+        buf = bytearray(b"GGUF" + struct.pack("<IQQ", 3, 0, 2))
+        buf += struct.pack("<Q", len(b"tokenizer.chat_template")) + b"tokenizer.chat_template"
+        buf += struct.pack("<IQ", 8, len(tpl)) + tpl
+        buf += struct.pack("<Q", len(b"tokenizer.ggml.tokens")) + b"tokenizer.ggml.tokens"
+        buf += struct.pack("<IIQ", 9, 8, 2)
+        for _ in range(2):
+            buf += struct.pack("<Q", len(tok_item)) + tok_item
+        path.write_bytes(bytes(buf))
+        result = self.call("gguf_safety_scan", {"path": str(path)})
+        self.assertTrue(result["ok"], result)
+        self.assertEqual(result["status"], "clean")
+        self.assertEqual(result["findings"], [])
+
+    def test_pirateface_quants_infers_quant_names_from_files(self):
+        raw = {
+            "repoId": "unsloth/Qwen4-35B-A3B-GGUF",
+            "infohash": "1" * 40,
+            "seeders": 60,
+            "files": [{"path": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", "sha256": "a" * 64}],
+            "quants": [
+                {"quant": "abc123", "files": [{"path": "UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf"}]},
+                {"quant": "def456", "files": [{"path": "BF16/Qwen4-35B-A3B-BF16-00001-of-00003.gguf"}]},
+            ],
+        }
+        self.patch(connectors, "http_get", lambda url, **kw: json.dumps(raw).encode())
+        res = self.call("lookup_pirateface", {"repo": "unsloth/Qwen4-35B-A3B-GGUF"})
+        self.assertTrue(res["ok"], res)
+        self.assertEqual(res["quants"], ["UD-Q6_K_XL", "BF16"])
+
+    def test_app_sqlite3_separates_into_torrents_sqlite3_and_migrates(self):
+        legacy = self.tmp_path / "app.sqlite3"
+        con = db.sqlite3.connect(str(legacy))
+        con.executescript(db.SCHEMA)
+        con.execute("INSERT INTO meta (key, value) VALUES (?, ?)", ("revision", "7"))
+        con.commit()
+        con.close()
+        resolved = db.resolve_db_path(str(legacy))
+        self.assertTrue(resolved.endswith("torrents.sqlite3"))
+        migrated = db.connect(str(legacy), read_only=False)
+        try:
+            self.assertEqual(db.get_meta(migrated, "revision", 0), 7)
+        finally:
+            migrated.close()
+        self.assertTrue((self.tmp_path / "torrents.sqlite3").is_file())
+
+
+
 
 if __name__ == "__main__":
     unittest.main()
