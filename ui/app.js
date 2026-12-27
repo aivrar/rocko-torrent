@@ -2281,9 +2281,10 @@ function wireEvents() {
     state.queue.offset = 0;
     refreshQueue();
   });
-  $('btn-gguf-scan').addEventListener('click', async () => {
-    const path = $('gguf-scan-path').value.trim();
+  $('btn-gguf-scan')?.addEventListener('click', async () => {
+    const path = $('gguf-scan-path')?.value.trim() || '';
     const output = $('gguf-scan-result');
+    if (!output) return;
     if (!path) { output.textContent = 'Enter a downloaded GGUF file path.'; return; }
     output.textContent = 'Scanning metadata…';
     try { output.textContent = JSON.stringify(await api('gguf_safety_scan', { path }), null, 2); }

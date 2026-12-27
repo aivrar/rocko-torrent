@@ -393,6 +393,20 @@
             <button id="btn-queue-next" class="btn btn-sm" type="button">Next</button>
           </div>
         </div>
+
+        <div class="card">
+          <div class="card-header">
+            <div>
+              <h3 class="card-title">GGUF Safety Scan</h3>
+              <p class="card-desc">Inspect a downloaded GGUF file header and chat-template metadata without loading weights.</p>
+            </div>
+          </div>
+          <div class="row">
+            <input id="gguf-scan-path" class="input mono" type="text" placeholder="/var/lib/agent-rocko/models/torrents/model.gguf" aria-label="GGUF file path">
+            <button id="btn-gguf-scan" class="btn btn-sm" type="button">Scan GGUF</button>
+          </div>
+          <pre id="gguf-scan-result" class="small mono muted" aria-live="polite">No scan yet.</pre>
+        </div>
       </section>
 
       <!-- TAB 4: SETTINGS & INDEXERS -->
