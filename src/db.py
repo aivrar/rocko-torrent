@@ -5,6 +5,7 @@ from contextlib import contextmanager
 import json
 from pathlib import Path
 import sqlite3
+import time
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -127,9 +128,40 @@ def set_meta(con, key: str, value) -> None:
     con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?,?)", (key, json.dumps(value)))
 
 
+def _touch_host_app_state(con) -> None:
+    """Bump sibling app.sqlite3 app_state.state_revision when torrents.sqlite3 mutates."""
+    try:
+        db_file = con.execute("PRAGMA database_list").fetchone()[2]
+    except sqlite3.Error:
+        return
+    if not db_file:
+        return
+    p = Path(db_file)
+    host_path = p.with_name("app.sqlite3") if p.name == "torrents.sqlite3" else None
+    if not host_path or not host_path.is_file():
+        return
+    try:
+        hcon = sqlite3.connect(str(host_path), timeout=5.0)
+        try:
+            hcon.execute("PRAGMA busy_timeout=5000")
+            if hcon.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_state'").fetchone():
+                cols = {r[1] for r in hcon.execute("PRAGMA table_info(app_state)").fetchall()}
+                now_ns = time.time_ns()
+                if "state_revision" in cols and "updated_at_ns" in cols:
+                    hcon.execute("UPDATE app_state SET state_revision = state_revision + 1, updated_at_ns = ? WHERE id = 1", (now_ns,))
+                elif "state_revision" in cols:
+                    hcon.execute("UPDATE app_state SET state_revision = state_revision + 1 WHERE id = 1")
+                hcon.commit()
+        finally:
+            hcon.close()
+    except sqlite3.Error:
+        pass
+
+
 def bump(con, key: str = "revision") -> int:
     value = get_meta(con, key, 0) + 1
     set_meta(con, key, value)
+    _touch_host_app_state(con)
     return value
 
 

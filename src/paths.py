@@ -1,21 +1,29 @@
-"""Destination guards: writes stay on E: or inside Rocko's model/download folders."""
+"""Destination guards: writes stay on portable storage or inside Rocko's model/download folders."""
 from __future__ import annotations
 
 import os
 from pathlib import Path
 import re
 
-STATE_ROOT = Path("/var/lib/agent-rocko")
-E_ROOT = Path("/mnt/e")
+STATE_ROOT = Path(os.environ.get("AR_STATE_ROOT") or "/var/lib/agent-rocko")
+E_ROOT = Path("E:/") if os.name == "nt" else Path("/mnt/e")
 MODEL_PRESETS = ("torrents", "hub", "lora", "omni", "tts")
+_C_DRIVE_RE = re.compile(r"^(?:[Cc]:(?:/|\\|$)|/mnt/c(?:/|$)|/cygdrive/c(?:/|$))", re.IGNORECASE)
 
 
 class PathError(ValueError):
     pass
 
 
+def _effective_state_root() -> Path:
+    env_state = (os.environ.get("AR_STATE_ROOT") or "").strip()
+    if env_state:
+        return Path(env_state)
+    return STATE_ROOT
+
+
 def models_dir() -> Path:
-    return STATE_ROOT / "models"
+    return _effective_state_root() / "models"
 
 
 def datasets_dir() -> Path:
@@ -23,11 +31,29 @@ def datasets_dir() -> Path:
 
 
 def downloads_dir() -> Path:
-    return STATE_ROOT / "apps" / "rocko-torrent" / "data" / "downloads"
+    app_dir = (os.environ.get("ROCKO_APP_DIR") or "").strip()
+    if app_dir:
+        return Path(app_dir) / "data" / "downloads"
+    return _effective_state_root() / "apps" / "rocko-torrent" / "data" / "downloads"
 
 
 def _inside(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
+
+
+def _is_forbidden_code_or_state(path: Path) -> bool:
+    norm = str(path).replace("\\", "/").rstrip("/").lower()
+    if _C_DRIVE_RE.match(norm):
+        return True
+    for forbidden_root in (
+        E_ROOT / "AgentRocko",
+        E_ROOT / "AgentRocko_apps",
+        _effective_state_root() / "components",
+    ):
+        real_f = Path(os.path.realpath(forbidden_root))
+        if _inside(path, real_f):
+            return True
+    return False
 
 
 def resolve_destination(raw: str) -> Path:
@@ -37,20 +63,33 @@ def resolve_destination(raw: str) -> Path:
     # Checked before stripping, which would silently drop leading or trailing ones.
     if not text or len(text) > 500 or any(ord(c) < 32 or ord(c) == 127 for c in raw):
         raise PathError("destination is empty or invalid")
+    if _C_DRIVE_RE.match(text):
+        raise PathError("C: drive destinations are prohibited")
     drive = re.match(r"^([A-Za-z]):(.*)$", text)
     if drive:
-        if drive.group(1).lower() != "e" or drive.group(2)[:1] not in ("", "/", "\\"):
+        drv = drive.group(1).lower()
+        rest = drive.group(2)
+        if drv == "c" or rest[:1] not in ("", "/", "\\"):
+            raise PathError("C: drive and relative drive paths are prohibited")
+        e_root_str = str(E_ROOT).replace("\\", "/").rstrip("/")
+        if drv != "e":
             raise PathError("only the E: drive is allowed")
-        text = str(E_ROOT) + "/" + drive.group(2).replace("\\", "/").lstrip("/")
+        rest_clean = rest.replace("\\", "/").lstrip("/")
+        if os.name == "nt" and e_root_str.lower() == "e:":
+            text = "E:/" + rest_clean
+        else:
+            text = e_root_str + "/" + rest_clean
     elif "\\" in text:
-        raise PathError("backslashes are only allowed in E:\\ paths")
-    if ".." in text.split("/"):
+        raise PathError("backslashes are only allowed in drive paths")
+    if ".." in text.replace("\\", "/").split("/"):
         raise PathError("'..' is not allowed in a destination")
     if not os.path.isabs(text):
         raise PathError("destination must be an absolute path")
     path = Path(os.path.normpath(text))
     # realpath follows symlinks, so a link pointing elsewhere is refused.
     real = Path(os.path.realpath(path))
+    if _is_forbidden_code_or_state(real):
+        raise PathError("destination targets a protected Agent Rocko core, app, or component folder")
     roots = [E_ROOT, models_dir(), downloads_dir()]
     if not any(_inside(path, r) for r in roots) or not any(
         _inside(real, Path(os.path.realpath(r))) for r in roots

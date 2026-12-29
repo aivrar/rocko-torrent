@@ -303,8 +303,15 @@ def gguf_safety_scan(env: Env, a: dict) -> dict:
         except (paths.PathError, ToolError, OSError): continue
         scans.append({k: result[k] for k in ("path", "valid_gguf", "suspicious", "status", "findings")})
         if len(scans) >= 50: break
-    status = "no_gguf" if not scans else "suspicious" if any(x["suspicious"] for x in scans) else "clean"
-    if scans and any(x["status"] == "rejected" for x in scans) and status == "clean": status = "rejected"
+    status = (
+        "no_gguf"
+        if not scans
+        else "rejected"
+        if any(x["status"] == "rejected" for x in scans)
+        else "suspicious"
+        if any(x["suspicious"] for x in scans)
+        else "clean"
+    )
     return {"torrent_id": torrent_id, "files_scanned": len(scans), "suspicious": any(x["suspicious"] for x in scans), "status": status, "scans": scans}
 
 

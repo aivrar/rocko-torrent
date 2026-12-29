@@ -41,22 +41,37 @@ def _address(host: str, port: int, allow_localhost: bool) -> str:
     for entry in found:
         ip = ipaddress.ip_address(entry[4][0].split("%")[0])
         ip = getattr(ip, "ipv4_mapped", None) or ip
+        if ip.is_multicast:
+            raise FetchError(f"refusing multicast address for {host}")
+        if isinstance(ip, ipaddress.IPv6Address) and (
+            ip in ipaddress.IPv6Network("64:ff9b::/96") or ip in ipaddress.IPv6Network("64:ff9b:1::/48")
+        ):
+            embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+            if not embedded.is_global:
+                raise FetchError(f"refusing NAT64 private address for {host}")
         if not ip.is_global and not (allow_localhost and ip.is_loopback):
             raise FetchError(f"refusing private or local address for {host}")
     return found[0][4][0]
 
 
-def _handlers(allow_localhost: bool):
-    """Connect only to an address that was just checked (also covers redirects)."""
+def _handlers(allow_localhost: bool, initial_origin: tuple[str, str] | None = None):
+    """Connect only to an address that was just checked; restrict schemes and redirect hops."""
+
+    def _hop_allows_local(host: str, port: int) -> bool:
+        if not allow_localhost:
+            return False
+        if initial_origin is None:
+            return True
+        return (host.lower(), str(port)) == (initial_origin[0].lower(), initial_origin[1])
 
     class Plain(http.client.HTTPConnection):
         def connect(self):
-            ip = _address(self.host, self.port, allow_localhost)
+            ip = _address(self.host, self.port, _hop_allows_local(self.host, self.port))
             self.sock = socket.create_connection((ip, self.port), self.timeout)
 
     class Secure(http.client.HTTPSConnection):
         def connect(self):
-            ip = _address(self.host, self.port, allow_localhost)
+            ip = _address(self.host, self.port, _hop_allows_local(self.host, self.port))
             raw = socket.create_connection((ip, self.port), self.timeout)
             self.sock = ssl.create_default_context().wrap_socket(raw, server_hostname=self.host)
 
@@ -68,7 +83,33 @@ def _handlers(allow_localhost: bool):
         def https_open(self, req):
             return self.do_open(Secure, req)
 
-    return H(), S(), urllib.request.ProxyHandler({})
+    class SafeRedirect(urllib.request.HTTPRedirectHandler):
+        max_redirections = 5
+
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            cur = urlsplit(req.full_url)
+            nxt = urlsplit(newurl)
+            if nxt.scheme not in ("http", "https") or not nxt.hostname or nxt.username:
+                raise FetchError("redirect to unsupported URL scheme refused")
+            if cur.scheme == "https" and nxt.scheme != "https":
+                raise FetchError("HTTPS downgrade redirect refused")
+            nxt_port = nxt.port or (443 if nxt.scheme == "https" else 80)
+            _address(nxt.hostname, nxt_port, _hop_allows_local(nxt.hostname, nxt_port))
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+        def http_error_302(self, req, fp, code, msg, headers):
+            try:
+                fp.close()
+            except Exception:
+                pass
+            return super().http_error_302(req, fp, code, msg, headers)
+
+        http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+    opener = urllib.request.OpenerDirector()
+    for handler in (H(), S(), urllib.request.ProxyHandler({}), SafeRedirect(), urllib.request.HTTPDefaultErrorHandler()):
+        opener.add_handler(handler)
+    return opener
 
 
 def _cooldown(cache_dir: Path | None, host: str) -> None:
@@ -92,7 +133,8 @@ def http_get(url: str, *, max_bytes: int = 4 << 20, timeout: float = 15,
     if parts.scheme not in ("http", "https") or not parts.hostname or parts.username:
         raise FetchError("only plain http(s) URLs are allowed")
     _cooldown(cache_dir, parts.hostname)
-    opener = urllib.request.build_opener(*_handlers(allow_localhost))
+    port_str = str(parts.port or (443 if parts.scheme == "https" else 80))
+    opener = _handlers(allow_localhost, initial_origin=(parts.hostname, port_str))
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     deadline = time.monotonic() + max(timeout * 6, 60)
     try:
@@ -130,7 +172,21 @@ class Ctx:
             temp = path.with_suffix(f".{os.getpid()}.tmp")
             temp.write_bytes(data)
             temp.replace(path)
+            self._prune_cache(ttl)
         return data
+
+    def _prune_cache(self, ttl: int) -> None:
+        try:
+            cutoff = time.time() - max(ttl * 2, 3600)
+            bins = sorted(self.cache_dir.glob("*.bin"), key=lambda p: p.stat().st_mtime)
+            for old in bins:
+                if old.stat().st_mtime < cutoff:
+                    old.unlink(missing_ok=True)
+            if len(bins) > 200:
+                for extra in bins[:-200]:
+                    extra.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def json(self, url: str, **kwargs):
         try:
@@ -353,9 +409,12 @@ def search_feed(ctx: Ctx, feed: dict, query: str, limit: int) -> list:
         items = [i for i in items if _matches(i, query)]
     for item in items:
         item["cached"] = ctx.cached
-        if key:  # never hand the key back to the caller
+        if key:  # never hand the key (raw or URL-encoded) back to the caller
+            encoded_key = quote(key, safe="")
             for field in ("torrent_url", "magnet"):
-                item[field] = item[field].replace(key, "{apikey:%s}" % feed["id"])
+                item[field] = item[field].replace(key, "{apikey:%s}" % feed["id"]).replace(
+                    encoded_key, "{apikey:%s}" % feed["id"]
+                )
     return items[:limit]
 
 

@@ -19,12 +19,17 @@
     <a href="https://agentrocko.com/"><strong>Website</strong></a> ·
     <a href="https://agentrocko.com/manual/"><strong>User Manual</strong></a> ·
     <a href="https://github.com/aivrar/rocko-torrent/wiki"><strong>App Wiki</strong></a> ·
-    <a href="https://github.com/aivrar/rocko-torrent/releases"><strong>Releases (<code>v0.1.1</code>)</strong></a> ·
+    <a href="https://github.com/aivrar/rocko-torrent/releases"><strong>Releases (<code>v0.1.4</code>)</strong></a> ·
     <a href="https://agentrocko.com/projects/#rocko-apps"><strong>All 11 Rocko Apps</strong></a>
   </p>
 </div>
 
 ---
+
+## What's New in `v0.1.4` (Security, SSRF & Sandbox Hardening)
+
+- **DNS-Rebinding & Redirect-Safe SSRF Guard:** Validates resolved public IPs on every hop and blocks private/loopback/link-local/CGNAT targets unless `allow_localhost` is explicitly enabled for local Torznab/Prowlarr/Jackett feeds.
+- **Safer Storage & GGUF Scan Controls:** Enforces `os.path.realpath` containment across `data/` and `E:` targets, adds 10 MiB GGUF header-read caps and symlink guards, and preserves clean SQLite/session lifecycle on Windows and Linux.
 
 ## What's New in `v0.1.3` (Post-Download GGUF Safety Scanner)
 

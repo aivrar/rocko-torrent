@@ -123,7 +123,7 @@ class ContractTests(unittest.TestCase):
     def test_manifest_contract(self):
         assert [t["name"] for t in MANIFEST["tools"]] == NAMES
         assert (MANIFEST["schema_version"], MANIFEST["app_id"], MANIFEST["version"], MANIFEST["tier"]) == (
-            1, "rocko-torrent", "0.1.3", 2)
+            1, "rocko-torrent", "0.1.4", 2)
         assert MANIFEST["isolate_from_shared"] is True and MANIFEST["uses_rocko_components"] == []
         assert MANIFEST["permissions"] == ["data.read", "data.write", "network"]
         assert MANIFEST["source"] == {"kind": "local"}
@@ -446,7 +446,12 @@ class EngineTests(SandboxTestCase):
     def test_engine_refuses_symlink_escape_before_writing(self):
         dest = Path(self.add()["destination_dir"])
         dest.mkdir(parents=True)
-        (dest / "demo").symlink_to(self.tmp_path)
+        try:
+            (dest / "demo").symlink_to(self.tmp_path)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                self.skipTest("symlinks unavailable on Windows without developer mode")
+            raise
         con = db.connect(self.sandbox.db)
         self.addCleanup(con.close)
         worker = engine.Worker(con, FAKE_LT, Session())

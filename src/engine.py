@@ -28,13 +28,26 @@ def load_libtorrent():
 
 def _lock(db_path: str):
     """Exclusive worker lock; returns the open file, or None if a worker holds it."""
-    handle = open(db_path + ".worker.lock", "a")
+    handle = open(db_path + ".worker.lock", "a+b")
     try:
         import fcntl
 
         fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except ImportError:
-        pass
+        try:
+            import msvcrt
+
+            handle.seek(0)
+            if handle.tell() == 0:
+                handle.write(b"0")
+                handle.flush()
+            handle.seek(0)
+            msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            handle.close()
+            return None
+        except ImportError:
+            pass
     except OSError:
         handle.close()
         return None
@@ -169,6 +182,7 @@ class Worker:
         entry = self.handles.get(row["torrent_id"])
         if entry:
             entry["handle"].pause()
+            entry["last"] = None
         if (
             row.get("status") != status
             or row.get("download_bps")
@@ -233,7 +247,9 @@ class Worker:
         handle.resume()
         status = handle.status()
         now = time.monotonic()
-        elapsed, entry["last"] = now - entry["last"], now
+        prev_last = entry.get("last")
+        elapsed = (now - prev_last) if prev_last is not None else 0.0
+        entry["last"] = now
         if status.errc.value():
             raise RuntimeError(status.errc.message())
         if not status.has_metadata:

@@ -87,8 +87,11 @@ def _value(r: StreamReader, kind: int, entries: list[tuple[str, str]], key: str,
 
 _TEMPLATE_EXPR = re.compile(r"{{|{%|\$\{", re.I)
 _UNSAFE_CHAT_TEMPLATE = re.compile(
-    r"__(?:class|mro|subclasses|globals|builtins|import|init)__"
-    r"|\b(?:cycler|lipsum|joiner)\s*\.\s*__"
+    r"__(?:class|mro|subclasses|globals|builtins|import|init|dict|getattribute|bases|code|closure)__"
+    r"|\b(?:cycler|lipsum|joiner|namespace)\b\s*(?:\.|\[|\()"
+    r"|\|\s*attr\s*\("
+    r"|(?:\\x[0-9a-f]{2}|\\u[0-9a-f]{4}|\\U[0-9a-f]{8})"
+    r"|['\"][^'\"]*['\"]\s*~\s*['\"][^'\"]*['\"]"
     r"|\{\{\s*\d+\s*[\*\/+-]\s*\d+\s*\}\}"
     r"|<\s*(?:/\s*)?script\b|javascript\s*:",
     re.I,
