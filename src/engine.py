@@ -17,6 +17,90 @@ import verify  # noqa: E402
 
 IDLE_EXIT = 60
 
+_BLOCKED_IP_RANGES = (
+    # IPv4 unspecified, RFC1918, CGNAT, loopback, link-local, doc/benchmark/multicast/reserved
+    ("0.0.0.0", "0.255.255.255"),
+    ("10.0.0.0", "10.255.255.255"),
+    ("100.64.0.0", "100.127.255.255"),
+    ("127.0.0.0", "127.255.255.255"),
+    ("169.254.0.0", "169.254.255.255"),
+    ("172.16.0.0", "172.31.255.255"),
+    ("192.0.0.0", "192.0.0.255"),
+    ("192.0.2.0", "192.0.2.255"),
+    ("192.168.0.0", "192.168.255.255"),
+    ("198.18.0.0", "198.19.255.255"),
+    ("198.51.100.0", "198.51.100.255"),
+    ("203.0.113.0", "203.0.113.255"),
+    ("224.0.0.0", "255.255.255.255"),
+    # IPv6 unspecified, loopback, IPv4-mapped non-public, NAT64, ULA, link-local, multicast
+    ("::", "::1"),
+    ("::ffff:0.0.0.0", "::ffff:0.255.255.255"),
+    ("::ffff:10.0.0.0", "::ffff:10.255.255.255"),
+    ("::ffff:100.64.0.0", "::ffff:100.127.255.255"),
+    ("::ffff:127.0.0.0", "::ffff:127.255.255.255"),
+    ("::ffff:169.254.0.0", "::ffff:169.254.255.255"),
+    ("::ffff:172.16.0.0", "::ffff:172.31.255.255"),
+    ("::ffff:192.168.0.0", "::ffff:192.168.255.255"),
+    ("64:ff9b::", "64:ff9b::ffff:ffff"),
+    ("64:ff9b:1::", "64:ff9b:1:ffff:ffff:ffff:ffff:ffff"),
+    ("fc00::", "fdff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"),
+    ("fe80::", "febf:ffff:ffff:ffff:ffff:ffff:ffff:ffff"),
+    ("ff00::", "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"),
+)
+
+
+def _configure_ip_filter(session, lt) -> None:
+    """Install a libtorrent IP filter blocking loopback, link-local, unspecified, and RFC1918 ranges."""
+    if not (hasattr(lt, "ip_filter") and hasattr(session, "set_ip_filter")):
+        return
+    ipf = lt.ip_filter()
+    blocked_flag = int(getattr(ipf, "blocked", getattr(lt.ip_filter, "blocked", 1)))
+    for start, end in _BLOCKED_IP_RANGES:
+        try:
+            ipf.add_rule(start, end, blocked_flag)
+        except (ValueError, RuntimeError):
+            continue
+    session.set_ip_filter(ipf)
+
+
+def _sanitize_add_params(params) -> None:
+    """Defense-in-depth strip of non-public trackers/web-seeds/peers on add_torrent_params."""
+    if hasattr(params, "trackers") and isinstance(params.trackers, list):
+        params.trackers = [t for t in params.trackers if isinstance(t, str) and mg.is_safe_tracker_url(t)]
+    if hasattr(params, "url_seeds") and isinstance(params.url_seeds, list):
+        params.url_seeds = [u for u in params.url_seeds if isinstance(u, str) and mg.is_safe_web_seed_url(u)]
+    if hasattr(params, "http_seeds") and isinstance(params.http_seeds, list):
+        params.http_seeds = [u for u in params.http_seeds if isinstance(u, str) and mg.is_safe_web_seed_url(u)]
+    if hasattr(params, "peers") and isinstance(params.peers, list):
+        params.peers = []
+
+
+def _is_pad_file(storage, index: int, parts: list[str], lt=None) -> bool:
+    """Prefer libtorrent's actual pad-file flag over path substring matching."""
+    if hasattr(storage, "file_flags"):
+        pad_flag = getattr(storage, "flag_pad_file", None)
+        if pad_flag is None and lt is not None:
+            pad_flag = getattr(getattr(lt, "file_storage", None), "flag_pad_file", None)
+            if pad_flag is None:
+                pad_flag = getattr(getattr(lt, "file_flags_t", None), "flag_pad_file", None)
+        if pad_flag is None:
+            pad_flag = 1  # libtorrent file_storage::flag_pad_file = 1 << 0
+        flags = int(storage.file_flags(index))
+        sym_flag = getattr(storage, "flag_symlink", None)
+        if sym_flag is None and lt is not None:
+            sym_flag = getattr(getattr(lt, "file_storage", None), "flag_symlink", None)
+            if sym_flag is None:
+                sym_flag = getattr(getattr(lt, "file_flags_t", None), "flag_symlink", None)
+        if sym_flag is None:
+            sym_flag = 8  # libtorrent file_storage::flag_symlink = 1 << 3
+        if flags & int(sym_flag):
+            raise ValueError("symlinks in torrents are not allowed")
+        return bool(flags & int(pad_flag))
+    if hasattr(storage, "pad_file_at"):
+        return bool(storage.pad_file_at(index))
+    # Fallback only for minimal unit-test stubs lacking file_flags/pad_file_at: strict BEP-47 numeric pad path.
+    return len(parts) >= 2 and parts[-2] == ".pad" and parts[-1].isdigit()
+
 
 def load_libtorrent():
     try:
@@ -79,13 +163,15 @@ def ensure_worker(db_path: str) -> bool:
     return True
 
 
-def torrent_files(info) -> list:
+def torrent_files(info, lt=None) -> list:
     storage = info.layout() if hasattr(info, "layout") else info.files()
     out = []
     for index in range(storage.num_files()):
         path = storage.file_path(index).replace("\\", "/")
-        pad = "/.pad/" in f"/{path}"
-        out.append({"index": index, "path": mg.safe_relpath(path.split("/")),
+        parts = path.split("/")
+        safe = mg.safe_relpath(parts)
+        pad = _is_pad_file(storage, index, parts, lt=lt)
+        out.append({"index": index, "path": safe,
                     "size_bytes": storage.file_size(index), "sha256": "", "pad": pad})
     return out
 
@@ -94,6 +180,7 @@ class Worker:
     def __init__(self, con, lt, session=None):
         self.con, self.lt = con, lt
         self.session = session or lt.session({"user_agent": "RockoTorrent/0.1"})
+        _configure_ip_filter(self.session, lt)
         self.handles: dict = {}  # torrent_id -> {handle, base, ready, last}
         self._applied = None
 
@@ -102,6 +189,8 @@ class Worker:
             "download_rate_limit": settings["max_download_kbps"] * 1024,
             "upload_rate_limit": settings["max_upload_kbps"] * 1024,
             "enable_dht": bool(settings["enable_dht"]),
+            "enable_lsd": False,
+            "apply_ip_filter_to_trackers": True,
             # Avoid libtorrent 2.x mmap_disk_io caching 10s of GB of model files into VM RAM.
             "disk_write_mode": 0,
             "disk_io_write_mode": 2,
@@ -115,13 +204,17 @@ class Worker:
         lt = self.lt
         blob = self.con.execute(
             "SELECT torrent_blob FROM torrents WHERE id=?", (row["torrent_id"],)).fetchone()[0]
-        if blob and hasattr(lt, "load_torrent_buffer"):
-            params = lt.load_torrent_buffer(blob)
-        elif blob:
-            params = lt.add_torrent_params()
-            params.ti = lt.torrent_info(lt.bdecode(blob))
+        if blob:
+            blob = mg.sanitize_torrent_blob(blob)
+            if hasattr(lt, "load_torrent_buffer"):
+                params = lt.load_torrent_buffer(blob)
+            else:
+                params = lt.add_torrent_params()
+                params.ti = lt.torrent_info(lt.bdecode(blob))
         else:
-            params = lt.parse_magnet_uri(row["magnet"])
+            canonical_magnet = mg.parse_magnet(row["magnet"])["magnet"]
+            params = lt.parse_magnet_uri(canonical_magnet)
+        _sanitize_add_params(params)
         dest = paths.resolve_destination(row["destination_dir"])
         dest.mkdir(parents=True, exist_ok=True)
         params.save_path = str(dest)
@@ -136,7 +229,7 @@ class Worker:
     def _prepare(self, row: dict, entry: dict) -> list:
         """Once metadata exists: check every path, apply the selection, allow writes."""
         handle = entry["handle"]
-        files = torrent_files(handle.torrent_file())
+        files = torrent_files(handle.torrent_file(), lt=self.lt)
         for item in files:
             if not item["pad"]:
                 paths.child(Path(row["destination_dir"]), item["path"])
@@ -154,11 +247,12 @@ class Worker:
             if index is None:
                 index, unlisted = unlisted, unlisted + 1
             kept.append({**item, "index": index})
-            priorities.append(4 if index in selected else 0)
-        if selected:
-            if not any(priorities):
-                raise ValueError("none of the selected files are in this torrent")
-            handle.prioritize_files(priorities)
+            priorities.append(4 if (not selected or index in selected) else 0)
+        if not kept:
+            raise ValueError("torrent has no downloadable files")
+        if selected and not any(priorities):
+            raise ValueError("none of the selected files are in this torrent")
+        handle.prioritize_files(priorities)
         handle.unset_flags(self.lt.torrent_flags.upload_mode)
         entry["ready"] = True
         for item in kept:

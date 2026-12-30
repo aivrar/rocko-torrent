@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
 import re
+import socket
 from urllib.parse import parse_qs, quote, urlsplit
 
 import bencode
@@ -13,9 +15,164 @@ MODEL_EXT = (".safetensors", ".gguf", ".ckpt", ".pt", ".pth", ".onnx")
 DATA_EXT = (".parquet", ".arrow", ".jsonl", ".csv", ".tfrecord")
 MEDIA_EXT = (".mp4", ".mkv", ".webm", ".mp3", ".flac", ".wav", ".ogg", ".png", ".jpg", ".jpeg")
 
+_NAT64_WELL_KNOWN = ipaddress.IPv6Network("64:ff9b::/96")
+_NAT64_LOCAL = ipaddress.IPv6Network("64:ff9b:1::/48")
+_CGNAT = ipaddress.IPv4Network("100.64.0.0/10")
+_BENCHMARK = ipaddress.IPv4Network("198.18.0.0/15")
+_DISALLOWED_HOST_SUFFIXES = (
+    ".localhost",
+    ".local",
+    ".internal",
+    ".localdomain",
+    ".lan",
+    ".home",
+    ".home.arpa",
+    ".corp",
+    ".intranet",
+    ".arpa",
+)
+_LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+
 
 class SourceError(ValueError):
     pass
+
+
+def _parse_c_int(token: str) -> int:
+    if token.startswith(("0x", "0X")):
+        return int(token, 16)
+    if len(token) > 1 and token.startswith("0"):
+        return int(token, 8)
+    return int(token, 10)
+
+
+def _parse_ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    if re.fullmatch(r"[0-9a-fxA-FX.]+", host):
+        try:
+            return ipaddress.ip_address(socket.inet_aton(host))
+        except OSError:
+            pass
+        parts = host.split(".")
+        if 1 <= len(parts) <= 4:
+            try:
+                vals = [_parse_c_int(p) for p in parts]
+            except ValueError:
+                return None
+            if all(v >= 0 for v in vals):
+                if len(vals) == 1 and vals[0] <= 0xFFFFFFFF:
+                    return ipaddress.IPv4Address(vals[0])
+                if len(vals) == 2 and vals[0] <= 0xFF and vals[1] <= 0xFFFFFF:
+                    return ipaddress.IPv4Address((vals[0] << 24) | vals[1])
+                if len(vals) == 3 and vals[0] <= 0xFF and vals[1] <= 0xFF and vals[2] <= 0xFFFF:
+                    return ipaddress.IPv4Address((vals[0] << 24) | (vals[1] << 16) | vals[2])
+                if len(vals) == 4 and all(v <= 0xFF for v in vals):
+                    return ipaddress.IPv4Address((vals[0] << 24) | (vals[1] << 16) | (vals[2] << 8) | vals[3])
+    return None
+
+
+def is_public_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    if isinstance(ip, ipaddress.IPv6Address):
+        if ip.sixtofour is not None and not is_public_ip(ip.sixtofour):
+            return False
+        if ip.teredo is not None and not is_public_ip(ip.teredo[1]):
+            return False
+        if ip in _NAT64_WELL_KNOWN or ip in _NAT64_LOCAL:
+            embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+            if not is_public_ip(embedded):
+                return False
+    else:
+        if ip in _CGNAT or ip in _BENCHMARK:
+            return False
+    return (
+        ip.is_global
+        and not ip.is_private
+        and not ip.is_loopback
+        and not ip.is_link_local
+        and not ip.is_unspecified
+        and not ip.is_multicast
+        and not ip.is_reserved
+    )
+
+
+def is_public_host(host: str, *, resolve_dns: bool = False, port: int = 80) -> bool:
+    if not isinstance(host, str):
+        return False
+    clean = host.strip().strip("[]").rstrip(".").lower()
+    if not clean or len(clean) > 253 or "%" in clean or any(ord(c) <= 32 or ord(c) == 127 for c in clean):
+        return False
+    ip = _parse_ip_literal(clean)
+    if ip is not None:
+        return is_public_ip(ip)
+    if clean == "localhost" or "." not in clean or any(clean.endswith(sfx) for sfx in _DISALLOWED_HOST_SUFFIXES):
+        return False
+    if not all(_LABEL_RE.fullmatch(label) for label in clean.split(".")):
+        return False
+    if resolve_dns:
+        try:
+            infos = socket.getaddrinfo(clean, port)
+        except OSError:
+            return False
+        if not infos:
+            return False
+        for entry in infos:
+            addr = entry[4][0].split("%")[0]
+            try:
+                resolved_ip = ipaddress.ip_address(addr)
+            except ValueError:
+                return False
+            if not is_public_ip(resolved_ip):
+                return False
+    return True
+
+
+def _is_safe_url(url: str, *, allowed_schemes: tuple[str, ...], resolve_dns: bool = False) -> bool:
+    if not isinstance(url, str):
+        return False
+    cleaned = url.strip()
+    if not cleaned or len(cleaned) > 2048 or any(ord(c) <= 32 or ord(c) == 127 for c in cleaned):
+        return False
+    try:
+        parts = urlsplit(cleaned)
+        port = parts.port
+    except ValueError:
+        return False
+    scheme = parts.scheme.lower()
+    if scheme not in allowed_schemes:
+        return False
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        return False
+    if port is not None and not (1 <= port <= 65535):
+        return False
+    host = parts.hostname or ""
+    effective_port = port or (443 if scheme == "https" else 80)
+    return is_public_host(host, resolve_dns=resolve_dns, port=effective_port)
+
+
+def is_safe_tracker_url(url: str, *, resolve_dns: bool = False) -> bool:
+    return _is_safe_url(url, allowed_schemes=("http", "https", "udp"), resolve_dns=resolve_dns)
+
+
+def is_safe_web_seed_url(url: str, *, resolve_dns: bool = False) -> bool:
+    return _is_safe_url(url, allowed_schemes=("http", "https"), resolve_dns=resolve_dns)
+
+
+def build_canonical_magnet(v1: str, v2: str, name: str, trackers: list[str], *, max_trackers: int = 20) -> str:
+    """Reconstruct a canonical magnet URI containing only validated xt, dn, and public trackers."""
+    params: list[str] = []
+    if v1:
+        params.append(f"xt=urn:btih:{v1}")
+    if v2:
+        params.append(f"xt=urn:btmh:1220{v2}")
+    if name:
+        params.append(f"dn={quote(name[:300])}")
+    for tracker in list(dict.fromkeys(t.strip() for t in trackers if is_safe_tracker_url(t)))[:max_trackers]:
+        params.append(f"tr={quote(tracker, safe='')}")
+    return "magnet:?" + "&".join(params)
 
 
 def slugify(name: str) -> str:
@@ -83,7 +240,10 @@ def parse_magnet(uri: str) -> dict:
     if not (v1 or v2):
         raise SourceError("magnet has no valid btih or btmh infohash")
     name = (query.get("dn") or [v1 or v2])[0][:300]
-    result = _result(name, v1 or v2, bool(v2), [], query.get("tr", []), query.get("ws", []), uri)
+    trackers = [t.strip() for t in query.get("tr", []) if is_safe_tracker_url(t)]
+    web_seeds = [w.strip() for w in query.get("ws", []) if is_safe_web_seed_url(w)]
+    canonical = build_canonical_magnet(v1, v2, name, trackers)
+    result = _result(name, v1 or v2, bool(v2), [], trackers, web_seeds, canonical)
     size = (query.get("xl") or ["0"])[0]
     result["total_size_bytes"] = int(size) if size.isdigit() and len(size) < 16 else 0
     return result
@@ -99,18 +259,103 @@ def _walk_tree(tree: dict, prefix: list, out: list) -> None:
             _walk_tree(node, prefix + [_text(key)], out)
 
 
+def sanitize_torrent_blob(data: bytes, *, resolve_dns: bool = False) -> bytes:
+    """Strip non-public trackers, web-seeds, and DHT nodes from a .torrent while preserving raw `info`."""
+    try:
+        top = bencode.decode(data)
+        if not isinstance(top, dict) or b"info" not in top or not isinstance(top[b"info"], dict):
+            raise SourceError("invalid .torrent file: missing info dictionary")
+        raw_info = bencode.raw_value(data, b"info")
+        if raw_info is None:
+            raise SourceError("invalid .torrent file: missing raw info dictionary")
+    except SourceError:
+        raise
+    except bencode.BencodeError as exc:
+        raise SourceError(f"invalid .torrent file: {exc}") from None
+
+    cleaned: dict[bytes, object] = {}
+    for key, val in top.items():
+        if key == b"info":
+            continue
+        if key == b"announce":
+            if isinstance(val, bytes) and is_safe_tracker_url(_text(val), resolve_dns=resolve_dns):
+                cleaned[key] = val.strip()
+        elif key == b"announce-list":
+            if isinstance(val, list):
+                tiers = []
+                for tier in val:
+                    if not isinstance(tier, list):
+                        continue
+                    safe_tier = [
+                        t.strip()
+                        for t in tier
+                        if isinstance(t, bytes) and is_safe_tracker_url(_text(t), resolve_dns=resolve_dns)
+                    ]
+                    if safe_tier:
+                        tiers.append(safe_tier)
+                if tiers:
+                    cleaned[key] = tiers
+        elif key in (b"url-list", b"httpseeds"):
+            raw_list = [val] if isinstance(val, bytes) else (val if isinstance(val, list) else [])
+            safe_seeds = [
+                s.strip()
+                for s in raw_list
+                if isinstance(s, bytes) and is_safe_web_seed_url(_text(s), resolve_dns=resolve_dns)
+            ]
+            if safe_seeds:
+                cleaned[key] = safe_seeds[0] if isinstance(val, bytes) else safe_seeds
+        elif key == b"nodes":
+            if isinstance(val, list):
+                safe_nodes = []
+                for node in val:
+                    if (
+                        isinstance(node, list)
+                        and len(node) == 2
+                        and isinstance(node[0], bytes)
+                        and isinstance(node[1], int)
+                        and 1 <= node[1] <= 65535
+                        and is_public_host(_text(node[0]), resolve_dns=resolve_dns, port=node[1])
+                    ):
+                        safe_nodes.append(node)
+                if safe_nodes:
+                    cleaned[key] = safe_nodes
+        else:
+            cleaned[key] = val
+
+    items = sorted([*cleaned.items(), (b"info", None)], key=lambda pair: pair[0])
+    parts = [b"d"]
+    for k, v in items:
+        parts.append(bencode.encode(k))
+        parts.append(raw_info if k == b"info" else bencode.encode(v))
+    parts.append(b"e")
+    return b"".join(parts)
+
+
 def parse_torrent_bytes(data: bytes) -> dict:
     try:
         top = bencode.decode(data)
+        if not isinstance(top, dict):
+            raise SourceError("invalid .torrent file: top-level must be a dictionary")
         info = top[b"info"]
+        if not isinstance(info, dict):
+            raise SourceError("invalid .torrent file: info must be a dictionary")
         raw_info = bencode.raw_value(data, b"info")
+        if raw_info is None:
+            raise SourceError("invalid .torrent file: missing raw info")
         name = _text(info.get(b"name.utf-8", info.get(b"name")))
         safe_relpath([name])
         is_v2 = info.get(b"meta version") == 2
         entries: list = []
         if b"files" in info:  # v1 or hybrid multi-file
+            if not isinstance(info[b"files"], list):
+                raise SourceError("invalid files list in torrent")
             for item in info[b"files"]:
-                if b"p" in item.get(b"attr", b""):
+                if not isinstance(item, dict):
+                    raise SourceError("invalid file entry in torrent")
+                attr = item.get(b"attr", b"")
+                if not isinstance(attr, bytes):
+                    raise SourceError("invalid file attr in torrent")
+                if b"p" in attr:
                     continue  # padding file
                 parts = [_text(p) for p in item.get(b"path.utf-8", item.get(b"path"))]
                 entries.append(([name] + parts, item[b"length"]))
@@ -123,29 +368,29 @@ def parse_torrent_bytes(data: bytes) -> dict:
             entries = [(parts if single else [name] + parts, size) for parts, size in tree]
         files = []
         for index, (parts, size) in enumerate(entries):
-            if not isinstance(size, int) or size < 0:
+            if not isinstance(size, int) or isinstance(size, bool) or size < 0:
                 raise SourceError("invalid file length")
             files.append({"index": index, "path": safe_relpath(parts), "size_bytes": size, "sha256": ""})
         if not files:
             raise SourceError("torrent has no files")
-        trackers = []
+        raw_trackers = []
         if top.get(b"announce"):
-            trackers.append(_text(top[b"announce"]))
+            raw_trackers.append(_text(top[b"announce"]))
         for tier in top.get(b"announce-list", []):
-            trackers.extend(_text(t) for t in tier)
-        seeds = top.get(b"url-list", [])
-        seeds = [seeds] if isinstance(seeds, bytes) else seeds
-        web_seeds = [_text(s) for s in seeds if s]
+            if isinstance(tier, list):
+                raw_trackers.extend(_text(t) for t in tier if isinstance(t, bytes))
+        trackers = [t.strip() for t in raw_trackers if is_safe_tracker_url(t)]
+        raw_seeds = []
+        for seed_key in (b"url-list", b"httpseeds"):
+            seeds = top.get(seed_key, [])
+            seeds = [seeds] if isinstance(seeds, bytes) else (seeds if isinstance(seeds, list) else [])
+            raw_seeds.extend(_text(s) for s in seeds if isinstance(s, bytes) and s)
+        web_seeds = [s.strip() for s in raw_seeds if is_safe_web_seed_url(s)]
     except SourceError:
         raise
     except (bencode.BencodeError, KeyError, TypeError, AttributeError) as exc:
         raise SourceError(f"invalid .torrent file: {exc}") from None
     v1 = "" if is_v2 and b"pieces" not in info else hashlib.sha1(raw_info).hexdigest()
     v2 = hashlib.sha256(raw_info).hexdigest() if is_v2 else ""
-    xt = []
-    if v1:
-        xt.append(f"xt=urn:btih:{v1}")
-    if v2:
-        xt.append(f"xt=urn:btmh:1220{v2}")
-    magnet = "magnet:?" + "&".join(xt + [f"dn={quote(name)}"] + [f"tr={quote(t, safe='')}" for t in trackers[:5]])
+    magnet = build_canonical_magnet(v1, v2, name, trackers, max_trackers=5)
     return _result(name, v1 or v2, is_v2, files, trackers, web_seeds, magnet)

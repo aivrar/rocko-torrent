@@ -7,6 +7,7 @@ MAX_HEADER_BYTES = 128 << 20
 MAX_STRING = 1 << 20
 MAX_METADATA = 100_000
 MAX_ARRAY = 2_000_000
+MAX_COLLECTED_STRINGS = 50_000
 _VOCAB_ARRAY_KEYS = frozenset({"tokenizer.ggml.tokens", "tokenizer.ggml.merges"})
 
 
@@ -59,11 +60,17 @@ class StreamReader:
 _FIXED = {0: "B", 1: "b", 2: "H", 3: "h", 4: "I", 5: "i", 6: "f", 7: "?", 10: "Q", 11: "q", 12: "d"}
 
 
+def _collect(entries: list[tuple[str, str]], key: str, value: str) -> None:
+    if len(entries) >= MAX_COLLECTED_STRINGS:
+        raise InvalidGGUF("metadata string count exceeds limit")
+    entries.append((key, value))
+
+
 def _value(r: StreamReader, kind: int, entries: list[tuple[str, str]], key: str, *, collect_strings: bool = True) -> None:
     if kind == 8:
         val = r.string(decode=collect_strings)
         if collect_strings:
-            entries.append((key, val))
+            _collect(entries, key, val)
         return
     if kind == 9:
         item_type, count = r.unpack("I"), r.unpack("Q")
@@ -73,10 +80,12 @@ def _value(r: StreamReader, kind: int, entries: list[tuple[str, str]], key: str,
             r.skip(count * struct.calcsize("<" + _FIXED[item_type]))
             return
         if item_type == 8:
+            if collect_strings and len(entries) + count > MAX_COLLECTED_STRINGS:
+                raise InvalidGGUF("metadata string count exceeds limit")
             for _ in range(count):
                 val = r.string(decode=collect_strings)
                 if collect_strings:
-                    entries.append((key, val))
+                    _collect(entries, key, val)
             return
         raise InvalidGGUF("unknown metadata value type")
     fmt = _FIXED.get(kind)
@@ -87,11 +96,13 @@ def _value(r: StreamReader, kind: int, entries: list[tuple[str, str]], key: str,
 
 _TEMPLATE_EXPR = re.compile(r"{{|{%|\$\{", re.I)
 _UNSAFE_CHAT_TEMPLATE = re.compile(
-    r"__(?:class|mro|subclasses|globals|builtins|import|init|dict|getattribute|bases|code|closure)__"
+    r"__(?:class|mro|subclasses|globals|builtins|import|init|dict|getattribute|bases|code|closure|reduce|reduce_ex|new)__"
+    r"|_TemplateReference__"
     r"|\b(?:cycler|lipsum|joiner|namespace)\b\s*(?:\.|\[|\()"
     r"|\|\s*attr\s*\("
+    r"|\|\s*map\s*\(\s*['\"]attr['\"]"
     r"|(?:\\x[0-9a-f]{2}|\\u[0-9a-f]{4}|\\U[0-9a-f]{8})"
-    r"|['\"][^'\"]*['\"]\s*~\s*['\"][^'\"]*['\"]"
+    r"|['\"][^'\"]*['\"]\s*[~+]\s*['\"][^'\"]*['\"]"
     r"|\{\{\s*\d+\s*[\*\/+-]\s*\d+\s*\}\}"
     r"|<\s*(?:/\s*)?script\b|javascript\s*:",
     re.I,
@@ -126,15 +137,15 @@ def scan(path) -> dict:
                 key = r.string()
                 kind = r.unpack("I")
                 keys.append(key)
-                entries.append((key, key))
+                _collect(entries, key, key)
                 _value(r, kind, entries, key, collect_strings=(key not in _VOCAB_ARRAY_KEYS))
-    except (InvalidGGUF, struct.error) as exc:
+    except (InvalidGGUF, struct.error, OSError) as exc:
         return {
             "valid_gguf": False,
             "suspicious": True,
             "status": "rejected",
             "metadata_keys": keys[:100],
-            "findings": [str(exc)[:80]],
+            "findings": [str(exc)[:80] or type(exc).__name__],
         }
     found: set[str] = set()
     for key, value in entries:

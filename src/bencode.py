@@ -61,10 +61,13 @@ def raw_value(data: bytes, key: bytes) -> bytes | None:
     if data[:1] != b"d":
         raise BencodeError("not a dictionary")
     pos = 1
+    budget = [MAX_ITEMS]
     while pos < len(data) and data[pos : pos + 1] != b"e":
-        name, pos = _decode(data, pos, 1, [MAX_ITEMS])
+        name, pos = _decode(data, pos, 1, budget)
+        if not isinstance(name, bytes):
+            raise BencodeError("invalid dictionary")
         start = pos
-        _, pos = _decode(data, pos, 1, [MAX_ITEMS])
+        _, pos = _decode(data, pos, 1, budget)
         if name == key:
             return data[start:pos]
     return None

@@ -41,6 +41,9 @@ def _inside(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
 
 
+_FORBIDDEN_STATE_SUBDIRS = ("components", "secrets", "auth", "guardian-state", "apps", "config")
+
+
 def _is_forbidden_code_or_state(path: Path) -> bool:
     norm = str(path).replace("\\", "/").rstrip("/").lower()
     if _C_DRIVE_RE.match(norm):
@@ -48,10 +51,20 @@ def _is_forbidden_code_or_state(path: Path) -> bool:
     for forbidden_root in (
         E_ROOT / "AgentRocko",
         E_ROOT / "AgentRocko_apps",
-        _effective_state_root() / "components",
     ):
         real_f = Path(os.path.realpath(forbidden_root))
         if _inside(path, real_f):
+            return True
+    state_root = _effective_state_root()
+    real_state = Path(os.path.realpath(state_root))
+    if path == real_state:
+        return True
+    real_downloads = Path(os.path.realpath(downloads_dir()))
+    for subdir in _FORBIDDEN_STATE_SUBDIRS:
+        real_f = Path(os.path.realpath(state_root / subdir))
+        if _inside(path, real_f):
+            if subdir == "apps" and _inside(path, real_downloads):
+                continue
             return True
     return False
 
@@ -65,6 +78,8 @@ def resolve_destination(raw: str) -> Path:
         raise PathError("destination is empty or invalid")
     if _C_DRIVE_RE.match(text):
         raise PathError("C: drive destinations are prohibited")
+    if ".." in text.replace("\\", "/").split("/"):
+        raise PathError("'..' is not allowed in a destination")
     drive = re.match(r"^([A-Za-z]):(.*)$", text)
     if drive:
         drv = drive.group(1).lower()
@@ -75,14 +90,23 @@ def resolve_destination(raw: str) -> Path:
         if drv != "e":
             raise PathError("only the E: drive is allowed")
         rest_clean = rest.replace("\\", "/").lstrip("/")
-        if os.name == "nt" and e_root_str.lower() == "e:":
-            text = "E:/" + rest_clean
+        if os.name == "nt":
+            if e_root_str.lower() == "e:":
+                text = "E:/" + rest_clean
+            else:
+                raw_win = Path(os.path.normpath("E:/" + rest_clean))
+                state_root = _effective_state_root()
+                real_roots = [E_ROOT, state_root, downloads_dir()]
+                if E_ROOT.parent != Path(E_ROOT.anchor):
+                    real_roots.append(E_ROOT.parent)
+                if any(_inside(raw_win, r) for r in real_roots):
+                    text = "E:/" + rest_clean
+                else:
+                    text = e_root_str + "/" + rest_clean
         else:
             text = e_root_str + "/" + rest_clean
     elif "\\" in text:
         raise PathError("backslashes are only allowed in drive paths")
-    if ".." in text.replace("\\", "/").split("/"):
-        raise PathError("'..' is not allowed in a destination")
     if not os.path.isabs(text):
         raise PathError("destination must be an absolute path")
     path = Path(os.path.normpath(text))

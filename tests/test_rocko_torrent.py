@@ -123,7 +123,7 @@ class ContractTests(unittest.TestCase):
     def test_manifest_contract(self):
         assert [t["name"] for t in MANIFEST["tools"]] == NAMES
         assert (MANIFEST["schema_version"], MANIFEST["app_id"], MANIFEST["version"], MANIFEST["tier"]) == (
-            1, "rocko-torrent", "0.1.4", 2)
+            1, "rocko-torrent", "0.1.5", 2)
         assert MANIFEST["isolate_from_shared"] is True and MANIFEST["uses_rocko_components"] == []
         assert MANIFEST["permissions"] == ["data.read", "data.write", "network"]
         assert MANIFEST["source"] == {"kind": "local"}
@@ -215,7 +215,12 @@ class PathGuardTests(SandboxTestCase):
                 paths.resolve_destination(bad)
         outside = self.tmp_path / "outside"
         outside.mkdir()
-        (self.sandbox.drive / "link").symlink_to(outside)
+        try:
+            (self.sandbox.drive / "link").symlink_to(outside)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) == 1314:
+                return
+            raise
         with self.assertRaises(paths.PathError):
             paths.resolve_destination(str(self.sandbox.drive / "link" / "x"))
         with self.assertRaises(paths.PathError):

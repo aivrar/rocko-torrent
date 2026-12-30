@@ -5,9 +5,11 @@ import base64
 import binascii
 import importlib.metadata
 import json
+import os
 import platform
 from pathlib import Path
 import shutil
+import stat
 import time
 import uuid
 from urllib.parse import urlsplit
@@ -145,15 +147,28 @@ def lookup_pirateface(env: Env, a: dict) -> dict:
 def _fetch_torrent(env: Env, url: str) -> bytes:
     """Download a .torrent; feed settings supply the API key and any localhost permission."""
     local = False
+    has_creds = False
+    try:
+        u_origin = connectors.url_origin(url)
+    except ValueError:
+        raise ToolError("torrent.bad_source", "invalid torrent URL") from None
     for feed in db.feeds(env.con):
-        same = urlsplit(feed["url"])[:2] == urlsplit(url)[:2]
+        try:
+            f_origin = connectors.url_origin(feed["url"])
+        except ValueError:
+            continue
+        same = f_origin == u_origin
         marker = "{apikey:%s}" % feed["id"]
         if marker in url:
             if not same:
                 raise ToolError("torrent.bad_source", "feed API key cannot be sent to a different host")
-            url = url.replace(marker, feed.get("api_key", ""))
-        local = local or (same and feed.get("enabled", True) and feed.get("allow_localhost", False))
-    return env.ctx().get(url, max_bytes=MAX_TORRENT, allow_localhost=local)
+            api_key = feed.get("api_key", "")
+            url = url.replace(marker, api_key)
+            has_creds = has_creds or bool(api_key)
+        if same and feed.get("enabled", True) and feed.get("allow_localhost", False):
+            if connectors.is_allowed_localhost_target(u_origin[1], u_origin[2]):
+                local = True
+    return env.ctx().get(url, max_bytes=MAX_TORRENT, allow_localhost=local, has_credentials=has_creds)
 
 
 def load_source(env: Env, source_type: str, value: str):
@@ -169,14 +184,16 @@ def load_source(env: Env, source_type: str, value: str):
                 data = base64.b64decode(value, validate=True)
             except (binascii.Error, ValueError):
                 raise ToolError("torrent.bad_source", "value is not valid base64") from None
-        return mg.parse_torrent_bytes(data), data, {}
+        parsed = mg.parse_torrent_bytes(data)
+        return parsed, mg.sanitize_torrent_blob(data), {}
     info = connectors.pirateface_lookup(env.ctx(), value.removeprefix("pirateface://").strip("/"))
     hashes = {f["path"]: f["sha256"] for f in info["files"] if f["sha256"]}
     parsed, data = None, None
     if info["torrent_url"]:
         try:
-            data = _fetch_torrent(env, info["torrent_url"])
-            parsed = mg.parse_torrent_bytes(data)
+            raw_data = _fetch_torrent(env, info["torrent_url"])
+            parsed = mg.parse_torrent_bytes(raw_data)
+            data = mg.sanitize_torrent_blob(raw_data)
         except (connectors.FetchError, mg.SourceError):
             data = None
         if parsed and parsed["infohash"] != info["infohash"]:
@@ -205,13 +222,35 @@ def _destination(env: Env, a: dict, settings: dict, slug: str, infohash: str) ->
         base = paths.resolve_destination(a["destination_dir"])
     else:
         base = paths.base_for(a["category"], a.get("destination_preset", ""), settings)
-    dest = paths.resolve_destination(str(base / slug))
-    used = any(t["destination_dir"] == str(dest) for t in db.torrents(env.con)) or dest.is_file() \
-        or dest.is_dir() and any(dest.iterdir())
-    taken = used and db.get_meta(env.con, f"dir:{dest}") != infohash  # same torrent may reuse its folder
-    if taken:  # never write into another download's (or the user's) files
-        dest = paths.resolve_destination(str(base / f"{slug}-{infohash[:8]}"))
-    return str(dest)
+    existing_dirs = {t["destination_dir"] for t in db.torrents(env.con)}
+
+    def _is_taken(candidate: Path) -> bool:
+        try:
+            st = os.lstat(candidate)
+            exists = True
+            is_non_empty = (
+                stat.S_ISLNK(st.st_mode)
+                or not stat.S_ISDIR(st.st_mode)
+                or any(candidate.iterdir())
+            )
+        except FileNotFoundError:
+            exists, is_non_empty = False, False
+        except OSError:
+            exists, is_non_empty = True, True
+        used = str(candidate) in existing_dirs or (exists and is_non_empty)
+        return used and db.get_meta(env.con, f"dir:{candidate}") != infohash
+
+    candidates = [
+        slug,
+        f"{slug}-{infohash[:8]}",
+        f"{slug}-{infohash[:16]}",
+        f"{slug}-{infohash[:16]}-{uuid.uuid4().hex[:6]}",
+    ]
+    for name in candidates:
+        dest = paths.resolve_destination(str(base / name))
+        if not _is_taken(dest):
+            return str(dest)
+    raise ToolError("torrent.bad_destination", "destination directory is already in use")
 
 
 def torrent_add(env: Env, a: dict) -> dict:
@@ -271,17 +310,112 @@ def _view(row: dict, alive: bool) -> dict:
     return out
 
 
+_MAX_GGUF_WALK_ENTRIES = 5_000
+_MAX_GGUF_WALK_DEPTH = 16
+_MAX_GGUF_SCANS = 50
+
+
+def _rejected_scan(path_str: str, reason: str) -> dict:
+    return {
+        "path": path_str,
+        "valid_gguf": False,
+        "suspicious": True,
+        "status": "rejected",
+        "findings": [reason[:80]],
+    }
+
+
 def _scan_gguf_path(raw: str) -> dict:
     target = Path(raw)
-    if not target.is_absolute(): raise ToolError("gguf.invalid_path", "path must be absolute.")
+    if not target.is_absolute():
+        raise ToolError("gguf.invalid_path", "path must be absolute.")
     try:
         parent = paths.resolve_destination(str(target.parent))
-        target = paths.child(parent, target.name)
+        literal = parent / target.name
+        st = os.lstat(literal)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise ToolError("gguf.invalid_path", "path must be a regular .gguf file in an allowed storage folder.")
+        resolved = paths.child(parent, target.name)
+    except ToolError:
+        raise
     except (paths.PathError, OSError) as exc:
         raise ToolError("gguf.invalid_path", str(exc)) from exc
-    if not target.is_file() or target.is_symlink() or target.suffix.lower() != ".gguf":
+    if resolved.suffix.lower() != ".gguf":
         raise ToolError("gguf.invalid_path", "path must be a regular .gguf file in an allowed storage folder.")
-    return {"path": str(target), **gguf_safety.scan(target)}
+    return {"path": str(resolved), **gguf_safety.scan(resolved)}
+
+
+def _walk_gguf_files(dest_root: Path) -> list[dict]:
+    """Bounded no-follow walk of dest_root; marks any unreadable/invalid/symlinked .gguf as rejected."""
+    scans: list[dict] = []
+    seen_paths: set[str] = set()
+    walked_entries = 0
+    overflow = False
+
+    stack: list[tuple[Path, int]] = [(dest_root, 0)]
+    while stack:
+        current, depth = stack.pop()
+        if depth > _MAX_GGUF_WALK_DEPTH:
+            overflow = True
+            break
+        try:
+            with os.scandir(current) as it:
+                entries = sorted(it, key=lambda e: e.name)
+        except OSError as exc:
+            scans.append(_rejected_scan(str(current), f"unreadable_dir:{type(exc).__name__}"))
+            continue
+        for entry in entries:
+            walked_entries += 1
+            if walked_entries > _MAX_GGUF_WALK_ENTRIES:
+                overflow = True
+                break
+            entry_path = Path(entry.path)
+            name_low = entry.name.lower()
+            try:
+                st = entry.stat(follow_symlinks=False)
+            except OSError as exc:
+                if name_low.endswith(".gguf"):
+                    scans.append(_rejected_scan(str(entry_path), f"unreadable_gguf:{type(exc).__name__}"))
+                    seen_paths.add(str(entry_path))
+                continue
+            is_link = stat.S_ISLNK(st.st_mode)
+            if is_link:
+                if name_low.endswith(".gguf"):
+                    scans.append(_rejected_scan(str(entry_path), "symlinked_gguf"))
+                    seen_paths.add(str(entry_path))
+                continue
+            if stat.S_ISDIR(st.st_mode):
+                stack.append((entry_path, depth + 1))
+                continue
+            if not name_low.endswith(".gguf"):
+                continue
+            if len(scans) >= _MAX_GGUF_SCANS:
+                overflow = True
+                break
+            seen_paths.add(str(entry_path))
+            if not stat.S_ISREG(st.st_mode):
+                scans.append(_rejected_scan(str(entry_path), "non_regular_gguf"))
+                continue
+            try:
+                rel = entry_path.relative_to(dest_root).as_posix()
+                checked = paths.child(dest_root, rel)
+            except (paths.PathError, ValueError, OSError) as exc:
+                scans.append(_rejected_scan(str(entry_path), f"invalid_path:{type(exc).__name__}"))
+                continue
+            res = gguf_safety.scan(checked)
+            scans.append({
+                "path": str(checked),
+                "valid_gguf": res["valid_gguf"],
+                "suspicious": res["suspicious"],
+                "status": res["status"],
+                "findings": res["findings"],
+            })
+        if overflow:
+            break
+
+    if overflow:
+        scans.append(_rejected_scan(str(dest_root), "gguf_walk_limit_exceeded"))
+    return scans, seen_paths
 
 
 def gguf_safety_scan(env: Env, a: dict) -> dict:
@@ -289,20 +423,69 @@ def gguf_safety_scan(env: Env, a: dict) -> dict:
         result = _scan_gguf_path(a["path"])
         return {**result, "files_scanned": 1, "scans": [{k: result[k] for k in ("path", "valid_gguf", "suspicious", "status", "findings")}]}
     torrent_id = a.get("torrent_id")
-    if not torrent_id: raise ToolError("torrent.bad_field", "path or torrent_id is required.")
+    if not torrent_id:
+        raise ToolError("torrent.bad_field", "path or torrent_id is required.")
     row = db.torrent(env.con, torrent_id)
-    if row is None or row.get("desired") == "removed": raise ToolError("torrent.not_found", "no such torrent")
-    if row.get("category") != "model": raise ToolError("gguf.invalid_torrent", "GGUF scanning is available for model torrents.")
-    if not row.get("complete"): raise ToolError("torrent.not_complete", "wait for the download to finish before scanning GGUF files.")
-    scans = []
+    if row is None or row.get("desired") == "removed":
+        raise ToolError("torrent.not_found", "no such torrent")
+    if row.get("category") != "model":
+        raise ToolError("gguf.invalid_torrent", "GGUF scanning is available for model torrents.")
+    if not row.get("complete"):
+        raise ToolError("torrent.not_complete", "wait for the download to finish before scanning GGUF files.")
     base = row.get("destination_dir", "")
+    try:
+        dest_root = paths.resolve_destination(base)
+    except (paths.PathError, OSError) as exc:
+        scans = [_rejected_scan(str(base), f"invalid_destination:{type(exc).__name__}")]
+        return {"torrent_id": torrent_id, "files_scanned": len(scans), "suspicious": True, "status": "rejected", "scans": scans}
+
+    scans, seen_paths = _walk_gguf_files(dest_root)
+    selected = set(row.get("selected_files") or [])
     for item in (row.get("files") or [])[:500]:
-        rel = item.get("path", "") if isinstance(item, dict) else ""
-        if not isinstance(rel, str) or not rel.lower().endswith(".gguf"): continue
-        try: result = _scan_gguf_path(str(paths.child(paths.resolve_destination(base), rel)))
-        except (paths.PathError, ToolError, OSError): continue
-        scans.append({k: result[k] for k in ("path", "valid_gguf", "suspicious", "status", "findings")})
-        if len(scans) >= 50: break
+        if not isinstance(item, dict):
+            continue
+        rel = item.get("path", "")
+        if not isinstance(rel, str) or not rel.lower().endswith(".gguf"):
+            continue
+        if selected and item.get("index") not in selected:
+            continue
+        literal_path = dest_root / rel
+        if str(literal_path) in seen_paths:
+            continue
+        try:
+            checked = paths.child(dest_root, rel)
+        except (paths.PathError, OSError) as exc:
+            scans.append(_rejected_scan(str(literal_path), f"escaping_gguf:{type(exc).__name__}"))
+            seen_paths.add(str(literal_path))
+            continue
+        if str(checked) in seen_paths:
+            continue
+        # Walk did not see this declared wanted .gguf (missing, symlinked parent, or unreadable).
+        try:
+            # Verify no intermediate component is a symlink and target is a regular file.
+            cur = dest_root
+            for part in Path(rel).parts:
+                cur = cur / part
+                st = os.lstat(cur)
+                if stat.S_ISLNK(st.st_mode):
+                    raise ToolError("gguf.symlink", "symlinked_gguf")
+            if not stat.S_ISREG(st.st_mode):
+                raise ToolError("gguf.non_regular", "non_regular_gguf")
+            res = gguf_safety.scan(checked)
+            scans.append({
+                "path": str(checked),
+                "valid_gguf": res["valid_gguf"],
+                "suspicious": res["suspicious"],
+                "status": res["status"],
+                "findings": res["findings"],
+            })
+        except ToolError as exc:
+            scans.append(_rejected_scan(str(literal_path), str(exc)))
+        except OSError as exc:
+            scans.append(_rejected_scan(str(literal_path), f"missing_or_unreadable_gguf:{type(exc).__name__}"))
+        seen_paths.add(str(literal_path))
+        if len(scans) >= _MAX_GGUF_SCANS:
+            break
     status = (
         "no_gguf"
         if not scans
@@ -374,14 +557,17 @@ def torrent_control(env: Env, a: dict) -> dict:
             removed = True
         revision = db.update_data(env.con, torrent_id, changes)
         db.update_stats(env.con, torrent_id, stats)
-    row = db.torrent(env.con, torrent_id)
+        snapshot = db.torrent(env.con, torrent_id) or {**row, **stats, **changes, "revision": revision}
+    current = db.torrent(env.con, torrent_id)
+    row = current if current is not None else snapshot
     ready = engine.load_libtorrent() is not None
     if removed and not (ready and engine.worker_alive(env.db_path)):
         if row.get("delete_files"):
             verify.delete_files(row["destination_dir"], row.get("files") or [])
         with db.tx(env.con):
-            env.con.execute("DELETE FROM torrents WHERE id=?", (torrent_id,))
-            db.bump(env.con)
+            cur = env.con.execute("DELETE FROM torrents WHERE id=?", (torrent_id,))
+            if cur.rowcount:
+                db.bump(env.con)
     elif not removed and action != "pause" and ready:
         engine.ensure_worker(env.db_path)
     return {"torrent_id": torrent_id, "status": "removed" if removed else row.get("status", "queued"),
@@ -424,8 +610,12 @@ def feed_list(env: Env, a: dict) -> dict:
 
 def feed_save(env: Env, a: dict) -> dict:
     name, url = a["name"].strip(), a["url"].strip()
-    parts = urlsplit(url)
-    if not name or parts.scheme not in ("http", "https") or not parts.hostname or parts.username:
+    try:
+        parts = urlsplit(url)
+        port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+    except ValueError:
+        raise ToolError("torrent.bad_field", "name and a plain http(s) url are required") from None
+    if not name or parts.scheme.lower() not in ("http", "https") or not parts.hostname or parts.username or parts.password:
         raise ToolError("torrent.bad_field", "name and a plain http(s) url are required")
     if "apikey=" in parts.query.lower():
         raise ToolError("torrent.bad_field", "put the API key in api_key, not in the url")
@@ -436,16 +626,22 @@ def feed_save(env: Env, a: dict) -> dict:
             if old is None:
                 raise ToolError("torrent.not_found", "no such feed")
             _check_revision(a.get("expected_revision"), old["revision"])
-            if old.get("api_key") and "api_key" not in a and urlsplit(old["url"])[:2] != parts[:2]:
+            if old.get("api_key") and "api_key" not in a and connectors.url_origin(old["url"]) != connectors.url_origin(url):
                 raise ToolError("torrent.bad_field", "re-enter api_key when changing the feed's host")
         else:
             if len(feeds) >= 20:
                 raise ToolError("torrent.limit", "at most 20 feeds")
             old = {"id": "feed-" + uuid.uuid4().hex[:10], "revision": 0}
+        allow_local = a.get("allow_localhost", old.get("allow_localhost", False))
+        if allow_local and not connectors.is_allowed_localhost_target(parts.hostname, port):
+            raise ToolError(
+                "torrent.bad_field",
+                "allow_localhost is restricted to permitted local indexer hosts/ports",
+            )
         feed = {**old, "name": name, "kind": a["kind"], "url": url, "revision": old["revision"] + 1,
                 "api_key": a.get("api_key", old.get("api_key", "")),
                 "enabled": a.get("enabled", old.get("enabled", True)),
-                "allow_localhost": a.get("allow_localhost", old.get("allow_localhost", False))}
+                "allow_localhost": allow_local}
         _store_feed(env.con, feed)
         db.bump(env.con, "feeds_revision")
     return {"feed_id": feed["id"], "revision": feed["revision"]}

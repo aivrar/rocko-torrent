@@ -25,12 +25,75 @@ RELAY = "wss://relay.nostrface.co"
 USER_AGENT = "RockoTorrent/0.1"
 COOLDOWN = 1.0
 DAY = 86400
+ALLOWED_LOCALHOST_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+DEFAULT_LOCALHOST_PORTS = frozenset({9696, 9117, 5075})  # Prowlarr, Jackett, NZBHydra2
+BLOCKED_LOCALHOST_PORTS = frozenset({10190})  # Agent Rocko local daemon/API port
+_CREDENTIAL_QUERY_RE = re.compile(r"(?:^|&)(?:api_?key|access_token)=", re.I)
 
 
 class FetchError(RuntimeError):
     def __init__(self, message: str, status: int = 0):
         super().__init__(message)
         self.status = status
+
+
+def url_origin(url: str) -> tuple[str, str, int]:
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    host = (parts.hostname or "").lower()
+    port = parts.port or (443 if scheme == "https" else 80)
+    return (scheme, host, port)
+
+
+def _blocked_localhost_ports() -> set[int]:
+    blocked = set(BLOCKED_LOCALHOST_PORTS)
+    for env_name in ("AR_PORT", "ROCKO_PORT", "AGENT_ROCKO_PORT"):
+        raw = (os.environ.get(env_name) or "").strip()
+        if raw.isdigit():
+            blocked.add(int(raw))
+    return blocked
+
+
+def is_allowed_localhost_target(host: str, port: int) -> bool:
+    """Allow loopback feeds only on explicitly permitted local indexer hosts/ports."""
+    clean_host = (host or "").strip().strip("[]").lower()
+    if clean_host not in ALLOWED_LOCALHOST_HOSTS:
+        return False
+    if not isinstance(port, int) or isinstance(port, bool) or not (1 <= port <= 65535):
+        return False
+    blocked = _blocked_localhost_ports()
+    if port in blocked:
+        return False
+    allowed_pairs: set[tuple[str, int]] = set()
+    raw_allowlist = (os.environ.get("ROCKO_TORRENT_LOCALHOST_ALLOWLIST") or "").strip()
+    if raw_allowlist:
+        for item in raw_allowlist.split(","):
+            entry = item.strip()
+            if not entry:
+                continue
+            if entry.startswith("[") and "]:" in entry:
+                h_part, p_part = entry[1:].split("]:", 1)
+            elif ":" in entry:
+                h_part, p_part = entry.rsplit(":", 1)
+            else:
+                continue
+            h_clean = h_part.strip().lower()
+            if h_clean in ALLOWED_LOCALHOST_HOSTS and p_part.strip().isdigit():
+                p_val = int(p_part.strip())
+                if 1024 <= p_val <= 65535 and p_val not in blocked:
+                    allowed_pairs.add((h_clean, p_val))
+        if (clean_host, port) in allowed_pairs:
+            return True
+    allowed_ports = set(DEFAULT_LOCALHOST_PORTS) - blocked
+    raw_ports = (os.environ.get("ROCKO_TORRENT_LOCALHOST_PORTS") or "").strip()
+    if raw_ports:
+        for token in raw_ports.split(","):
+            tok = token.strip()
+            if tok.isdigit():
+                p_val = int(tok)
+                if 1024 <= p_val <= 65535 and p_val not in blocked:
+                    allowed_ports.add(p_val)
+    return port in allowed_ports
 
 
 def _address(host: str, port: int, allow_localhost: bool) -> str:
@@ -49,20 +112,26 @@ def _address(host: str, port: int, allow_localhost: bool) -> str:
             embedded = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
             if not embedded.is_global:
                 raise FetchError(f"refusing NAT64 private address for {host}")
-        if not ip.is_global and not (allow_localhost and ip.is_loopback):
+        if not ip.is_global and not (
+            allow_localhost and ip.is_loopback and is_allowed_localhost_target(host, port)
+        ):
             raise FetchError(f"refusing private or local address for {host}")
     return found[0][4][0]
 
 
-def _handlers(allow_localhost: bool, initial_origin: tuple[str, str] | None = None):
+def _handlers(
+    allow_localhost: bool,
+    initial_origin: tuple[str, str, int] | None = None,
+    has_credentials: bool = False,
+):
     """Connect only to an address that was just checked; restrict schemes and redirect hops."""
 
     def _hop_allows_local(host: str, port: int) -> bool:
-        if not allow_localhost:
+        if not allow_localhost or not is_allowed_localhost_target(host, port):
             return False
         if initial_origin is None:
             return True
-        return (host.lower(), str(port)) == (initial_origin[0].lower(), initial_origin[1])
+        return (host.lower(), port) == (initial_origin[1].lower(), initial_origin[2])
 
     class Plain(http.client.HTTPConnection):
         def connect(self):
@@ -87,15 +156,26 @@ def _handlers(allow_localhost: bool, initial_origin: tuple[str, str] | None = No
         max_redirections = 5
 
         def redirect_request(self, req, fp, code, msg, headers, newurl):
+            resolved = urljoin(req.full_url, newurl)
             cur = urlsplit(req.full_url)
-            nxt = urlsplit(newurl)
-            if nxt.scheme not in ("http", "https") or not nxt.hostname or nxt.username:
+            try:
+                nxt = urlsplit(resolved)
+                nxt_port = nxt.port or (443 if nxt.scheme.lower() == "https" else 80)
+            except ValueError:
+                raise FetchError("redirect to invalid URL refused") from None
+            if nxt.scheme.lower() not in ("http", "https") or not nxt.hostname or nxt.username or nxt.password:
                 raise FetchError("redirect to unsupported URL scheme refused")
-            if cur.scheme == "https" and nxt.scheme != "https":
+            if cur.scheme.lower() == "https" and nxt.scheme.lower() != "https":
                 raise FetchError("HTTPS downgrade redirect refused")
-            nxt_port = nxt.port or (443 if nxt.scheme == "https" else 80)
+            cur_origin = url_origin(req.full_url)
+            nxt_origin = (nxt.scheme.lower(), nxt.hostname.lower(), nxt_port)
+            if has_credentials and (
+                nxt_origin != cur_origin
+                or (initial_origin is not None and nxt_origin != initial_origin)
+            ):
+                raise FetchError("cross-origin redirect refused for credentialed request")
             _address(nxt.hostname, nxt_port, _hop_allows_local(nxt.hostname, nxt_port))
-            return super().redirect_request(req, fp, code, msg, headers, newurl)
+            return super().redirect_request(req, fp, code, msg, headers, resolved)
 
         def http_error_302(self, req, fp, code, msg, headers):
             try:
@@ -128,13 +208,19 @@ def _cooldown(cache_dir: Path | None, host: str) -> None:
 
 
 def http_get(url: str, *, max_bytes: int = 4 << 20, timeout: float = 15,
-             allow_localhost: bool = False, cache_dir: Path | None = None) -> bytes:
-    parts = urlsplit(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname or parts.username:
+             allow_localhost: bool = False, cache_dir: Path | None = None,
+             has_credentials: bool = False) -> bytes:
+    try:
+        parts = urlsplit(url)
+        port = parts.port or (443 if parts.scheme.lower() == "https" else 80)
+    except ValueError:
+        raise FetchError("only plain http(s) URLs are allowed") from None
+    if parts.scheme.lower() not in ("http", "https") or not parts.hostname or parts.username or parts.password:
         raise FetchError("only plain http(s) URLs are allowed")
     _cooldown(cache_dir, parts.hostname)
-    port_str = str(parts.port or (443 if parts.scheme == "https" else 80))
-    opener = _handlers(allow_localhost, initial_origin=(parts.hostname, port_str))
+    origin = (parts.scheme.lower(), parts.hostname.lower(), port)
+    credentialed = bool(has_credentials) or bool(_CREDENTIAL_QUERY_RE.search(parts.query))
+    opener = _handlers(allow_localhost, initial_origin=origin, has_credentials=credentialed)
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     deadline = time.monotonic() + max(timeout * 6, 60)
     try:
@@ -207,9 +293,12 @@ def _result(source: str, title: str, **fields) -> dict:
            "torrent_url": "", "size_bytes": 0, "seeders": 0, "leechers": 0, "category": "files",
            "summary": "", "has_sha256": False, "quants": [], "cached": False}
     out.update(fields)
-    if not out["infohash"] and out["magnet"]:
+    if out["magnet"]:
         try:
-            out["infohash"] = mg.parse_magnet(out["magnet"])["infohash"]
+            parsed_mag = mg.parse_magnet(out["magnet"])
+            out["magnet"] = parsed_mag["magnet"]
+            if not out["infohash"]:
+                out["infohash"] = parsed_mag["infohash"]
         except mg.SourceError:
             out["magnet"] = ""
     key = out["infohash"] or out["torrent_url"] or out["title"]
@@ -256,7 +345,7 @@ def pirateface_lookup(ctx: Ctx, repo: str) -> dict:
     torrent = str(data.get("torrent") or "")
     return {
         "repo_id": str(data.get("repoId") or repo), "revision": str(data.get("revision") or ""),
-        "infohash": parsed["infohash"], "magnet": link,
+        "infohash": parsed["infohash"], "magnet": parsed["magnet"],
         "torrent_url": urljoin(PIRATEFACE, torrent) if torrent else "",
         "seeders": _int(data.get("seeders")), "leechers": _int(data.get("leechers")),
         "total_size_bytes": _int(data.get("totalSize") or data.get("size")) or sum(f["size_bytes"] for f in files),
@@ -384,11 +473,17 @@ def search_academic(ctx: Ctx, query: str, limit: int) -> list:
 
 def search_feed(ctx: Ctx, feed: dict, query: str, limit: int) -> list:
     url, key = feed["url"], feed.get("api_key", "")
+    has_creds = False
     if feed["kind"] == "torznab":
         params = {"t": "search", "q": query, **({"apikey": key} if key else {})}
         url += ("&" if "?" in url else "?") + urlencode(params)
+        has_creds = bool(key)
     ctx.cached = False
-    data = ctx.get(url, allow_localhost=feed.get("allow_localhost", False))
+    data = ctx.get(
+        url,
+        allow_localhost=feed.get("allow_localhost", False),
+        has_credentials=has_creds,
+    )
     if data.lstrip()[:1] in (b"{", b"["):
         items = []
         try:
