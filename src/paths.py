@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import stat
 
 STATE_ROOT = Path(os.environ.get("AR_STATE_ROOT") or "/var/lib/agent-rocko")
 E_ROOT = Path("E:/") if os.name == "nt" else Path("/mnt/e")
@@ -69,7 +70,19 @@ def _is_forbidden_code_or_state(path: Path) -> bool:
     return False
 
 
-def resolve_destination(raw: str) -> Path:
+def is_link(st: os.stat_result) -> bool:
+    return stat.S_ISLNK(st.st_mode) or bool(
+        getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    )
+
+
+def refuse_links(path: Path) -> None:
+    for component in (*reversed(path.parents), path):
+        if is_link(os.lstat(component)):
+            raise PathError("symlink or reparse point refused")
+
+
+def resolve_destination(raw: str, *, refuse_symlinks: bool = False) -> Path:
     """Return the real path for a user-supplied folder, or raise PathError."""
     raw = str(raw or "")
     text = raw.strip()
@@ -110,7 +123,13 @@ def resolve_destination(raw: str) -> Path:
     if not os.path.isabs(text):
         raise PathError("destination must be an absolute path")
     path = Path(os.path.normpath(text))
-    # realpath follows symlinks, so a link pointing elsewhere is refused.
+    if refuse_symlinks:
+        if not any(_inside(path, root) for root in (E_ROOT, models_dir(), downloads_dir())):
+            raise PathError("outside allowed storage")
+        try:
+            refuse_links(path)
+        except OSError as exc:
+            raise PathError("inaccessible destination") from exc
     real = Path(os.path.realpath(path))
     if _is_forbidden_code_or_state(real):
         raise PathError("destination targets a protected Agent Rocko core, app, or component folder")

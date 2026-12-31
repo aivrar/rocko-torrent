@@ -82,6 +82,7 @@ const state = {
   openPolicyEditorId: null,
   openRemoveConfirmId: null,
   ggufScanResults: {},
+  bundleVerifyResults: {},
   // Settings & Indexers
   settings: null,
   settingsRevision: null,
@@ -377,8 +378,8 @@ function renderRuntimeDetails(rt) {
       el('strong', { className: 'small', text: 'Setup Steps' }),
       el(
         'ol',
-        { className: 'small muted', style: { margin: '0', paddingLeft: '18px' } },
-        rt.steps.map((s) => el('li', { text: String(s), style: { marginBottom: '4px' } }))
+        { className: 'small muted steps-list' },
+        rt.steps.map((s) => el('li', { text: String(s) }))
       ),
     ]);
     box.appendChild(stepsWrap);
@@ -1064,7 +1065,7 @@ function renderPreviewFileList() {
       },
     });
     listEl.appendChild(
-      el('label', { className: 'file-row', style: { cursor: 'pointer' } }, [
+      el('label', { className: 'file-row clickable' }, [
         el('span', { className: 'file-path' }, [
           cb,
           el('span', { className: 'mono', text: file.path }),
@@ -1353,6 +1354,174 @@ function shaPillTone(shaStatus) {
   return '';
 }
 
+function bundleStatusTone(status) {
+  const s = String(status || '').toLowerCase();
+  if (s === 'valid') return 'pill-emerald';
+  if (s === 'warning' || s === 'incomplete') return 'pill-amber';
+  if (s === 'corrupt') return 'pill-danger';
+  return '';
+}
+
+async function runBundleVerify(e) {
+  if (e) e.preventDefault();
+  const path = $('bundle-verify-path')?.value.trim() || '';
+  const manifestPath = $('bundle-manifest-path')?.value.trim() || '';
+  const verifySha = Boolean($('bundle-verify-sha256')?.checked);
+  const minFreeRaw = Number($('bundle-min-free-gb')?.value.trim() || '2');
+  const minFreeGb = Number.isFinite(minFreeRaw) && minFreeRaw >= 0 ? Math.min(100000, minFreeRaw) : 2;
+
+  if (!path) {
+    toast('Enter a model bundle directory on E: or /var/lib/agent-rocko.', 'warn');
+    $('bundle-verify-path')?.focus();
+    return;
+  }
+
+  const btn = $('btn-bundle-verify');
+  const pill = $('bundle-status-pill');
+  const box = $('bundle-verify-result');
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = 'Verifying…';
+  }
+  if (pill) {
+    pill.className = 'pill pill-cobalt';
+    pill.textContent = 'Checking…';
+  }
+  if (box) {
+    box.replaceChildren(el('span', { className: 'small muted', text: 'Inspecting shards, headers, and storage guardrails…' }));
+  }
+
+  const payload = { path, verify_sha256: verifySha, min_free_gb: minFreeGb };
+  if (manifestPath) payload.sha256_manifest_path = manifestPath;
+
+  try {
+    const res = await api('bundle_verify', payload);
+    renderBundleVerifyResult(res);
+    toast(
+      res.ready ? 'Bundle verification passed.' : `Bundle status: ${res.status}`,
+      res.ready ? 'success' : res.status === 'corrupt' ? 'danger' : 'warn'
+    );
+  } catch (err) {
+    if (pill) {
+      pill.className = 'pill pill-danger';
+      pill.textContent = 'Blocked';
+    }
+    if (box) {
+      box.replaceChildren(el('div', { className: 'issue-item error', text: err.message || 'Verification failed.' }));
+    }
+    toast(`Bundle verification failed: ${err.message}`, 'danger');
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'Verify Bundle & Shards';
+    }
+  }
+}
+
+function renderBundleVerifyResult(res) {
+  const pill = $('bundle-status-pill');
+  const box = $('bundle-verify-result');
+  if (!box) return;
+  box.replaceChildren();
+  if (!res) {
+    if (pill) {
+      pill.className = 'pill';
+      pill.textContent = 'Idle';
+    }
+    box.appendChild(el('span', { className: 'small muted', text: 'No bundle verified yet.' }));
+    return;
+  }
+
+  if (pill) {
+    pill.className = `pill ${bundleStatusTone(res.status)}`;
+    pill.textContent = String(res.status || 'unknown').toUpperCase();
+  }
+
+  const badges = el('div', { className: 'row' }, [
+    el('span', {
+      className: `pill ${res.portable_storage_ok ? 'pill-emerald' : 'pill-danger'}`,
+      text: res.portable_storage_ok ? 'Portable Storage OK' : 'Non-Portable Path',
+    }),
+    el('span', {
+      className: `pill ${res.disk_space_ok ? 'pill-emerald' : 'pill-amber'}`,
+      text: `Free: ${formatBytes(res.free_bytes)}`,
+    }),
+    el('span', {
+      className: `pill ${shaPillTone(res.sha256_status)}`,
+      text: `SHA-256: ${res.sha256_status || 'not_available'}`,
+    }),
+  ]);
+  box.appendChild(badges);
+
+  const counts = res.extension_counts || {};
+  const summary = el('div', { className: 'bundle-summary tabular' }, [
+    el('div', { className: 'bundle-stat' }, [
+      el('span', { className: 'stat-label', text: 'Model Files' }),
+      el('strong', { className: 'tabular', text: `${res.model_file_count ?? 0} (${counts.gguf || 0} gguf · ${counts.safetensors || 0} st · ${counts.bin || 0} bin)` }),
+    ]),
+    el('div', { className: 'bundle-stat' }, [
+      el('span', { className: 'stat-label', text: 'Total Size' }),
+      el('strong', { className: 'tabular', text: formatBytes(res.total_size_bytes) }),
+    ]),
+    el('div', { className: 'bundle-stat' }, [
+      el('span', { className: 'stat-label', text: 'SHA-256 Matched' }),
+      el('strong', { className: 'tabular', text: `${res.sha256_matched ?? 0} / ${res.sha256_checked ?? 0}` }),
+    ]),
+  ]);
+  box.appendChild(summary);
+
+  if (res.path) {
+    box.appendChild(el('div', { className: 'small muted mono', text: res.path }));
+  }
+
+  const shardSets = Array.isArray(res.shard_sets) ? res.shard_sets : [];
+  if (shardSets.length > 0) {
+    for (const s of shardSets) {
+      const cardChildren = [
+        el('div', { className: 'row-between' }, [
+          el('span', { className: 'mono', text: s.group }),
+          el('span', {
+            className: `pill ${s.complete ? 'pill-emerald' : 'pill-danger'}`,
+            text: `${s.present_shards}/${s.expected_shards} shards`,
+          }),
+        ]),
+      ];
+      if (Array.isArray(s.missing_files) && s.missing_files.length > 0) {
+        cardChildren.push(
+          el('div', { className: 'small muted', text: 'Missing shards:' }),
+          el(
+            'ul',
+            { className: 'small mono missing-list' },
+            s.missing_files.slice(0, 10).map((mf) => el('li', { text: mf }))
+          )
+        );
+      }
+      box.appendChild(el('div', { className: `shard-card${s.complete ? '' : ' incomplete'}` }, cardChildren));
+    }
+  }
+
+  const corrupt = Array.isArray(res.corrupt_files) ? res.corrupt_files : [];
+  for (const cf of corrupt.slice(0, 10)) {
+    const reasons = Array.isArray(cf.reasons) ? cf.reasons.join(', ') : 'corrupt';
+    box.appendChild(
+      el('div', {
+        className: 'issue-item error mono',
+        text: `${cf.path} (${formatBytes(cf.size_bytes)}): ${reasons}`,
+      })
+    );
+  }
+
+  const issues = Array.isArray(res.issues) ? res.issues : [];
+  if (issues.length === 0 && res.ready) {
+    box.appendChild(el('div', { className: 'issue-item ok', text: 'All shards, headers, and storage checks passed.' }));
+  } else {
+    for (const iss of issues.slice(0, 12)) {
+      const lvl = String(iss.level || 'info').toLowerCase();
+      box.appendChild(el('div', { className: `issue-item ${lvl}`, text: `[${lvl.toUpperCase()}] ${iss.message}` }));
+    }
+  }
+}
+
 function renderQueueList() {
   const list = $('queue-list');
   list.replaceChildren();
@@ -1417,12 +1586,12 @@ function buildTorrentCard(t) {
 
   const fillClass =
     status === 'error' || status === 'failed'
-      ? 'progress-fill error'
+      ? 'progress-bar error'
       : status === 'paused' || status === 'stopped'
-      ? 'progress-fill paused'
+      ? 'progress-bar paused'
       : pct >= 100 || status === 'seeding' || status === 'completed'
-      ? 'progress-fill done'
-      : 'progress-fill';
+      ? 'progress-bar done'
+      : 'progress-bar';
 
   const policyText =
     policy === 'seed_until_ratio' && t.target_ratio
@@ -1483,6 +1652,21 @@ function buildTorrentCard(t) {
 
   if (t.category === 'model' && isCompleted) {
     actionBtns.push(el('button', {
+      type: 'button', className: 'btn btn-sm', text: 'Verify Bundle',
+      onClick: async () => {
+        try {
+          const res = await api('bundle_verify', { torrent_id: id, verify_sha256: true });
+          state.bundleVerifyResults[id] = res;
+          renderBundleVerifyResult(res);
+          renderQueueList();
+        } catch (error) {
+          state.bundleVerifyResults[id] = { status: 'corrupt', error: error.message || 'verify failed' };
+          renderQueueList();
+          toast(`Bundle verification failed: ${error.message || 'request error'}`, 'danger');
+        }
+      },
+    }));
+    actionBtns.push(el('button', {
       type: 'button', className: 'btn btn-sm', text: 'Scan GGUF',
       onClick: async () => {
         try {
@@ -1536,21 +1720,18 @@ function buildTorrentCard(t) {
         t.category ? el('span', { className: 'pill', text: t.category }) : null,
         el('span', { className: 'pill', text: policyText }),
         shaStatus ? el('span', { className: `pill ${shaPillTone(shaStatus)}`, text: `SHA-256: ${shaStatus}` }) : null,
+        state.bundleVerifyResults[id] ? el('span', { className: `pill ${bundleStatusTone(state.bundleVerifyResults[id].status)}`, text: `Bundle: ${state.bundleVerifyResults[id].status}` }) : null,
         state.ggufScanResults[id] ? el('span', { className: `pill ${state.ggufScanResults[id].suspicious ? 'pill-danger' : 'pill-emerald'}`, text: `GGUF: ${state.ggufScanResults[id].status}` }) : null,
       ]),
       el('div', { className: 'row' }, actionBtns),
     ]),
     el('div', { className: 'progress-wrap' }, [
-      el('div', {
-        className: 'progress-track',
-        role: 'progressbar',
-        'aria-valuenow': String(Math.round(pct)),
-        'aria-valuemin': '0',
-        'aria-valuemax': '100',
+      el('progress', {
+        className: fillClass,
+        max: '100',
+        value: pct.toFixed(1),
         'aria-label': `${t.name || id} progress`,
-      }, [
-        el('div', { className: fillClass, style: { width: `${pct.toFixed(1)}%` } }),
-      ]),
+      }),
       el('span', { className: 'progress-pct', text: `${pct.toFixed(1)}%` }),
     ]),
     el('div', { className: 'meta-strip' }, [
@@ -1617,13 +1798,13 @@ function buildInlinePolicyEditor(t) {
     'aria-label': 'Max seed minutes',
   });
 
-  const ratioWrap = el('div', { className: 'row', style: { display: sel.value === 'seed_until_ratio' ? 'flex' : 'none' } }, [
-    el('label', { className: 'field', style: { width: '130px' } }, [el('span', { text: 'Target Ratio' }), ratioIn]),
-    el('label', { className: 'field', style: { width: '150px' } }, [el('span', { text: 'Max Seed Min' }), minIn]),
+  const ratioWrap = el('div', { className: 'row', hidden: sel.value !== 'seed_until_ratio' }, [
+    el('label', { className: 'field w-130' }, [el('span', { text: 'Target Ratio' }), ratioIn]),
+    el('label', { className: 'field w-150' }, [el('span', { text: 'Max Seed Min' }), minIn]),
   ]);
 
   sel.addEventListener('change', () => {
-    ratioWrap.style.display = sel.value === 'seed_until_ratio' ? 'flex' : 'none';
+    ratioWrap.hidden = sel.value !== 'seed_until_ratio';
   });
 
   return el('div', { className: 'inline-panel' }, [
@@ -2290,6 +2471,7 @@ function wireEvents() {
     try { output.textContent = JSON.stringify(await api('gguf_safety_scan', { path }), null, 2); }
     catch (error) { output.textContent = `Scan failed: ${error.message || 'request error'}`; }
   });
+  $('bundle-verify-form')?.addEventListener('submit', runBundleVerify);
   $('btn-queue-refresh').addEventListener('click', () => refreshQueue());
   $('btn-queue-prev').addEventListener('click', () => {
     state.queue.offset = Math.max(0, state.queue.offset - state.queue.limit);

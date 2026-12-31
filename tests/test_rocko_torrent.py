@@ -35,7 +35,7 @@ MANIFEST = json.loads((APP / "rocko-app.json").read_text("utf-8"))
 TOOLS = {t["name"]: t for t in MANIFEST["tools"]}
 NAMES = ["runtime_status", "preflight", "search_catalogs", "lookup_pirateface", "parse_torrent",
          "torrent_add", "torrent_list", "torrent_control", "settings_get", "settings_save",
-         "feed_list", "feed_save", "feed_delete", "gguf_safety_scan"]
+         "feed_list", "feed_save", "feed_delete", "gguf_safety_scan", "bundle_verify"]
 HASH = "a" * 40
 MAGNET = f"magnet:?xt=urn:btih:{HASH}&dn=Demo+Model&tr=udp%3A%2F%2Ft.example%3A80&ws=https%3A%2F%2Fw.example%2F"
 
@@ -123,9 +123,9 @@ class ContractTests(unittest.TestCase):
     def test_manifest_contract(self):
         assert [t["name"] for t in MANIFEST["tools"]] == NAMES
         assert (MANIFEST["schema_version"], MANIFEST["app_id"], MANIFEST["version"], MANIFEST["tier"]) == (
-            1, "rocko-torrent", "0.1.5", 2)
+            1, "rocko-torrent", "0.1.6", 2)
         assert MANIFEST["isolate_from_shared"] is True and MANIFEST["uses_rocko_components"] == []
-        assert MANIFEST["permissions"] == ["data.read", "data.write", "network"]
+        assert MANIFEST["permissions"] == ["data.read", "data.write", "workspace.read", "network"]
         assert MANIFEST["source"] == {"kind": "local"}
         assert MANIFEST["python"]["requirements"] == ["libtorrent==2.1.3", "websockets==15.0.1"]
         assert MANIFEST["python"]["version"] == "3.13.2" and MANIFEST["python"]["allow_source_builds"] is False

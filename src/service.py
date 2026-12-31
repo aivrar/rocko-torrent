@@ -14,6 +14,7 @@ import time
 import uuid
 from urllib.parse import urlsplit
 
+import bundle
 import connectors
 import db
 import engine
@@ -496,6 +497,68 @@ def gguf_safety_scan(env: Env, a: dict) -> dict:
         else "clean"
     )
     return {"torrent_id": torrent_id, "files_scanned": len(scans), "suspicious": any(x["suspicious"] for x in scans), "status": status, "scans": scans}
+
+
+def _resolve_manifest_file(raw: str) -> Path:
+    if any(ord(c) < 32 for c in raw) or ":" in Path(raw).name:
+        raise ToolError("torrent.bad_destination", "invalid manifest path")
+    target = Path(raw)
+    if not target.is_absolute():
+        raise ToolError("torrent.bad_destination", "sha256_manifest_path must be an absolute path.")
+    try:
+        parent = paths.resolve_destination(str(target.parent), refuse_symlinks=True)
+        literal = parent / target.name
+        st = os.lstat(literal)
+        if paths.is_link(st) or not stat.S_ISREG(st.st_mode):
+            raise ToolError("torrent.bad_destination", "sha256_manifest_path must be a regular non-symlink file.")
+        return paths.child(parent, target.name)
+    except ToolError:
+        raise
+    except (paths.PathError, OSError) as exc:
+        raise ToolError("torrent.bad_destination", str(exc)) from exc
+
+
+def bundle_verify(env: Env, a: dict) -> dict:
+    raw_path = ""
+    preset_hashes: dict[str, str] = {}
+    torrent_id = ""
+
+    if a.get("path"):
+        raw_path = a["path"].strip()
+        dest_root = paths.resolve_destination(raw_path, refuse_symlinks=True)
+    elif a.get("torrent_id"):
+        torrent_id = a["torrent_id"].strip()
+        row = db.torrent(env.con, torrent_id)
+        if row is None or row.get("desired") == "removed":
+            raise ToolError("torrent.not_found", "no such torrent")
+        raw_path = row.get("destination_dir", "")
+        dest_root = paths.resolve_destination(raw_path, refuse_symlinks=True)
+        preset_hashes = dict(row.get("hashes") or {})
+    else:
+        raise ToolError("torrent.bad_field", "path or torrent_id is required.")
+
+    try:
+        st = os.lstat(dest_root)
+        if paths.is_link(st) or not stat.S_ISDIR(st.st_mode):
+            raise ToolError("torrent.bad_destination", "bundle path must be an existing directory.")
+    except OSError as exc:
+        raise ToolError("torrent.bad_destination", f"bundle directory not accessible: {type(exc).__name__}") from exc
+
+    manifest_path = _resolve_manifest_file(a["sha256_manifest_path"]) if a.get("sha256_manifest_path") else None
+    try:
+        result = bundle.verify_bundle(
+            dest_root,
+            raw_path=raw_path,
+            verify_sha256=bool(a.get("verify_sha256", False)),
+            manifest_path=manifest_path,
+            preset_hashes=preset_hashes,
+            min_free_gb=float(a.get("min_free_gb", 2.0)),
+        )
+    except bundle.BundleError as exc:
+        raise ToolError("torrent.bad_field", str(exc)) from exc
+    if torrent_id:
+        result["torrent_id"] = torrent_id
+    return result
 
 
 def torrent_list(env: Env, a: dict) -> dict:

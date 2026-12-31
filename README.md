@@ -19,12 +19,17 @@
     <a href="https://agentrocko.com/"><strong>Website</strong></a> ·
     <a href="https://agentrocko.com/manual/"><strong>User Manual</strong></a> ·
     <a href="https://github.com/aivrar/rocko-torrent/wiki"><strong>App Wiki</strong></a> ·
-    <a href="https://github.com/aivrar/rocko-torrent/releases"><strong>Releases (<code>v0.1.4</code>)</strong></a> ·
+    <a href="https://github.com/aivrar/rocko-torrent/releases"><strong>Releases (<code>v0.1.6</code>)</strong></a> ·
     <a href="https://agentrocko.com/projects/#rocko-apps"><strong>All 12 Rocko Apps</strong></a>
   </p>
 </div>
 
 ---
+
+## What's New in `v0.1.6` (Bundle & Multi-Shard Model Verifier)
+
+- **Multi-Shard Bundle Verifier (`bundle_verify`):** Inspect local `.gguf`, `.safetensors`, and `.bin` model download directories for missing shard sequences (`-00001-of-00004`), zero-byte or truncated/corrupt headers, optional SHA-256 manifests (`SHA256SUMS` or JSON), portable-storage containment (`!= C:` / `/mnt/c`), and free-disk-space guardrails (`15` tools total).
+- **Strict-CSP Bundle & Shard Verifier UI:** Added a crisp Bundle & Shard Verifier panel and per-torrent **Verify Bundle** button inside **Queue & Seeding**, enforced strict Content-Security-Policy with zero inline JS/styles, and upgraded [`docs/SKILL.md`](docs/SKILL.md) with the complete Tool Side-Effect Matrix.
 
 ## What's New in `v0.1.4` (Security, SSRF & Sandbox Hardening)
 
@@ -61,7 +66,7 @@
 
 ## Agent Tools Exposed
 
-`runtime_status`, `preflight`, `search_catalogs`, `lookup_pirateface`, `parse_torrent`, `torrent_add`, `torrent_list`, `torrent_control`, `settings_get`, `settings_save`, `feed_list`, `feed_save`, `feed_delete`.
+`runtime_status`, `preflight`, `search_catalogs`, `lookup_pirateface`, `parse_torrent`, `torrent_add`, `torrent_list`, `torrent_control`, `settings_get`, `settings_save`, `feed_list`, `feed_save`, `feed_delete`, `gguf_safety_scan`, `bundle_verify`.
 
 ## Offline Tests
 
@@ -90,7 +95,7 @@ This app is built for [**Agent Rocko**](https://github.com/aivrar/AgentRocko) �
 | [**Rocko LoRA Studio**](https://github.com/aivrar/rocko-lora-studio) | `v0.2.1` | FLUX.2, Wan 2.2, Qwen-Image, LTX-Video, HunyuanVideo, Z-Image Turbo, Flux, Wan 2.1 & SDXL LoRA training studio wrapping `ostris/ai-toolkit` | [Wiki](https://github.com/aivrar/rocko-lora-studio/wiki) · [Releases](https://github.com/aivrar/rocko-lora-studio/releases) |
 | [**Rocko Model Arena**](https://github.com/aivrar/rocko-model-arena) | `v0.1.0` | Zero-dependency blind side-by-side AI evaluation lab — shuffled cards, unique-word diff highlights, local Elo leaderboard (base 1500, K=32) & Markdown/JSON scorecards | [Wiki](https://github.com/aivrar/rocko-model-arena/wiki) · [Releases](https://github.com/aivrar/rocko-model-arena/releases) |
 | [**Rocko Talking Studio**](https://github.com/aivrar/rocko-talking-studio) | `v0.3.1` | Audio-driven lip-sync & portrait expression studio — 1-click isolated `MuseTalk` & `LivePortrait` runtime installers, TTS integration & VME handoff | [Wiki](https://github.com/aivrar/rocko-talking-studio/wiki) · [Releases](https://github.com/aivrar/rocko-talking-studio/releases) |
-| **Rocko Torrent** *(this app)* | `v0.1.4` | BitTorrent & open-weight AI model downloader — PirateFace, NostrFace, AcademicTorrents, Internet Archive, Torznab, magnets, optional seeding & static GGUF safety scanning | [Wiki](https://github.com/aivrar/rocko-torrent/wiki) · [Releases](https://github.com/aivrar/rocko-torrent/releases) |
+| **Rocko Torrent** *(this app)* | `v0.1.6` | BitTorrent & open-weight AI model downloader — PirateFace, NostrFace, AcademicTorrents, Internet Archive, Torznab, magnets, optional seeding, multi-shard bundle verification & static GGUF safety scanning | [Wiki](https://github.com/aivrar/rocko-torrent/wiki) · [Releases](https://github.com/aivrar/rocko-torrent/releases) |
 | [**Rocko Train Studio**](https://github.com/aivrar/rocko-train-studio) | `v0.2.3` | Full-spectrum local model & adapter trainer (LLM QLoRA, VLM, `FLUX.2`, `Wan 2.2`, `LTX-Video`, `Kokoro-82M`, `ACE-Step 1.5`, `Whisper`, embeddings & `AnyFlow`) + static GGUF safety checks | [Wiki](https://github.com/aivrar/rocko-train-studio/wiki) · [Releases](https://github.com/aivrar/rocko-train-studio/releases) |
 
 ### Official Curated MIT Skill Packs (6 Packs · `v2.0.0` · `74` Deep Skills, `140` Lessons · [`topic:agent-rocko-skill`](https://github.com/topics/agent-rocko-skill))
