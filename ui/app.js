@@ -1359,7 +1359,26 @@ function bundleStatusTone(status) {
   if (s === 'valid') return 'pill-emerald';
   if (s === 'warning' || s === 'incomplete') return 'pill-amber';
   if (s === 'corrupt') return 'pill-danger';
+  if (s === 'error') return '';
   return '';
+}
+
+async function verifyTorrentBundle(id, { verifySha256 = false } = {}) {
+  try {
+    const res = await api('bundle_verify', { torrent_id: id, verify_sha256: Boolean(verifySha256) });
+    state.bundleVerifyResults[id] = res;
+    renderBundleVerifyResult(res);
+    renderQueueList();
+    toast(
+      res.ready ? 'Bundle verification passed.' : `Bundle status: ${res.status}`,
+      res.ready ? 'success' : res.status === 'corrupt' ? 'danger' : 'warn'
+    );
+  } catch (error) {
+    const message = error?.message || 'verify failed';
+    state.bundleVerifyResults[id] = { status: 'error', message };
+    renderQueueList();
+    toast(`Bundle verification error: ${message}`, 'warn');
+  }
 }
 
 async function runBundleVerify(e) {
@@ -1403,13 +1422,13 @@ async function runBundleVerify(e) {
     );
   } catch (err) {
     if (pill) {
-      pill.className = 'pill pill-danger';
-      pill.textContent = 'Blocked';
+      pill.className = 'pill';
+      pill.textContent = 'Error';
     }
     if (box) {
-      box.replaceChildren(el('div', { className: 'issue-item error', text: err.message || 'Verification failed.' }));
+      box.replaceChildren(el('div', { className: 'issue-item warning', text: err.message || 'Verification failed.' }));
     }
-    toast(`Bundle verification failed: ${err.message}`, 'danger');
+    toast(`Bundle verification error: ${err.message}`, 'warn');
   } finally {
     if (btn) {
       btn.disabled = false;
@@ -1652,19 +1671,18 @@ function buildTorrentCard(t) {
 
   if (t.category === 'model' && isCompleted) {
     actionBtns.push(el('button', {
-      type: 'button', className: 'btn btn-sm', text: 'Verify Bundle',
-      onClick: async () => {
-        try {
-          const res = await api('bundle_verify', { torrent_id: id, verify_sha256: true });
-          state.bundleVerifyResults[id] = res;
-          renderBundleVerifyResult(res);
-          renderQueueList();
-        } catch (error) {
-          state.bundleVerifyResults[id] = { status: 'corrupt', error: error.message || 'verify failed' };
-          renderQueueList();
-          toast(`Bundle verification failed: ${error.message || 'request error'}`, 'danger');
-        }
-      },
+      type: 'button',
+      className: 'btn btn-sm',
+      text: 'Verify Bundle',
+      title: 'Fast shard, header, size, and storage check (skips slow full SHA-256 read)',
+      onClick: () => verifyTorrentBundle(id, { verifySha256: false }),
+    }));
+    actionBtns.push(el('button', {
+      type: 'button',
+      className: 'btn btn-sm',
+      text: 'Deep SHA-256',
+      title: 'Run full bundle verification with SHA-256 checksum hashing (may take longer on multi-GB models)',
+      onClick: () => verifyTorrentBundle(id, { verifySha256: true }),
     }));
     actionBtns.push(el('button', {
       type: 'button', className: 'btn btn-sm', text: 'Scan GGUF',
@@ -1720,7 +1738,7 @@ function buildTorrentCard(t) {
         t.category ? el('span', { className: 'pill', text: t.category }) : null,
         el('span', { className: 'pill', text: policyText }),
         shaStatus ? el('span', { className: `pill ${shaPillTone(shaStatus)}`, text: `SHA-256: ${shaStatus}` }) : null,
-        state.bundleVerifyResults[id] ? el('span', { className: `pill ${bundleStatusTone(state.bundleVerifyResults[id].status)}`, text: `Bundle: ${state.bundleVerifyResults[id].status}` }) : null,
+        state.bundleVerifyResults[id] ? el('span', { className: `pill ${bundleStatusTone(state.bundleVerifyResults[id].status)}`, title: state.bundleVerifyResults[id].message || state.bundleVerifyResults[id].error || '', text: `Bundle: ${state.bundleVerifyResults[id].status}` }) : null,
         state.ggufScanResults[id] ? el('span', { className: `pill ${state.ggufScanResults[id].suspicious ? 'pill-danger' : 'pill-emerald'}`, text: `GGUF: ${state.ggufScanResults[id].status}` }) : null,
       ]),
       el('div', { className: 'row' }, actionBtns),
