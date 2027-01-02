@@ -223,11 +223,28 @@ def _discover_manifest(dest_root: Path) -> Path | None:
     return None
 
 
+_CACHE_RELEASE_MIN_BYTES = 4 << 20
+
+
+def _release_file_cache(handle) -> None:
+    fadvise = getattr(os, "posix_fadvise", None)
+    dontneed = getattr(os, "POSIX_FADV_DONTNEED", None)
+    if fadvise is None or dontneed is None:
+        return
+    try:
+        fd = handle.fileno()
+        if os.fstat(fd).st_size >= _CACHE_RELEASE_MIN_BYTES:
+            fadvise(fd, 0, 0, dontneed)
+    except (OSError, ValueError):
+        pass
+
+
 def _hash_file(path: Path) -> str:
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
         while chunk := handle.read(1 << 20):
             digest.update(chunk)
+        _release_file_cache(handle)
     return digest.hexdigest()
 
 

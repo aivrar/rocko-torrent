@@ -16,6 +16,23 @@ def expected_hash(path: str, hashes: dict) -> str:
     return hashes.get(tail, "")
 
 
+_CACHE_RELEASE_MIN_BYTES = 4 << 20
+
+
+def release_file_cache(handle) -> None:
+    """Advise Linux/WSL2 to evict large model/archive pages from RAM after hashing or download."""
+    fadvise = getattr(os, "posix_fadvise", None)
+    dontneed = getattr(os, "POSIX_FADV_DONTNEED", None)
+    if fadvise is None or dontneed is None:
+        return
+    try:
+        fd = handle.fileno()
+        if os.fstat(fd).st_size >= _CACHE_RELEASE_MIN_BYTES:
+            fadvise(fd, 0, 0, dontneed)
+    except (OSError, ValueError):
+        pass
+
+
 def verify_files(base: str, files: list, selected: list) -> str:
     wanted = [f for f in files if not selected or f["index"] in selected]
     checked = [f for f in wanted if f.get("sha256")]
@@ -27,6 +44,7 @@ def verify_files(base: str, files: list, selected: list) -> str:
             with open(paths.child(Path(base), item["path"]), "rb") as handle:
                 while chunk := handle.read(1 << 20):
                     digest.update(chunk)
+                release_file_cache(handle)
         except (OSError, paths.PathError):
             return "failed"
         if digest.hexdigest() != item["sha256"].lower():
