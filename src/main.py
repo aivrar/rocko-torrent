@@ -46,19 +46,59 @@ def _validate(value, schema: dict, where: str) -> None:
         raise service.ToolError("torrent.bad_field", f"invalid value for {where}")
 
 
+def _sanitize_output(value):
+    """Strip ANSI escape sequences and C0/C1 control chars from tool output strings."""
+    if isinstance(value, str):
+        return mg.sanitize_text(value, single_line=False)
+    if isinstance(value, list):
+        return [_sanitize_output(item) for item in value]
+    if isinstance(value, dict):
+        return {k: _sanitize_output(v) for k, v in value.items()}
+    return value
+
+
+def _json_byte_len(obj) -> int:
+    ascii_len = len(json.dumps(obj, ensure_ascii=True).encode("utf-8"))
+    utf8_len = len(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+    return max(ascii_len, utf8_len)
+
+
 def _fit(result: dict) -> dict:
-    """Keep replies under 40 KiB by shortening the largest list."""
-    while len(json.dumps(result)) > MAX_OUTPUT:
+    """Keep replies strictly under Agent Rocko's 40 KiB stdout budget (both ASCII and UTF-8)."""
+    result = _sanitize_output(result)
+    while _json_byte_len(result) > MAX_OUTPUT:
         lists = [k for k, v in result.items() if isinstance(v, list) and v]
-        if not lists:
-            return {"ok": False, "error": {"code": "torrent.too_large", "message": "reply too large"}}
-        key = max(lists, key=lambda k: len(json.dumps(result[k])))
-        result[key] = result[key][: len(result[key]) * 9 // 10]
+        if lists:
+            key = max(lists, key=lambda k: _json_byte_len(result[k]))
+            cur = result[key]
+            new_len = (len(cur) * 9 // 10) if len(cur) > 1 else 0
+            result[key] = cur[:new_len]
+            continue
+        str_keys = [
+            k for k, v in result.items()
+            if isinstance(v, str) and len(v) > 256 and k not in ("infohash", "torrent_id")
+        ]
+        if str_keys:
+            key = max(str_keys, key=lambda k: len(result[k]))
+            result[key] = result[key][: len(result[key]) // 2]
+            continue
+        return {"ok": False, "error": {"code": "torrent.too_large", "message": "reply too large"}}
     return result
 
 
 def _error(code: str, message: str, **extra) -> dict:
-    return {"ok": False, "error": {"code": code, "message": message[:300], **extra}}
+    clean_msg = mg.sanitize_text(message, max_len=300)
+    return {"ok": False, "error": {"code": code, "message": clean_msg, **extra}}
+
+
+def _resolve_raw_db_path(context: dict) -> str:
+    raw = context.get("db_path")
+    if raw:
+        return str(raw)
+    data_dir = context.get("data_dir")
+    if data_dir:
+        return str(Path(str(data_dir)) / "app.sqlite3")
+    raise service.ToolError("torrent.not_ready", "db_path or data_dir is required in context")
 
 
 def invoke(tool: str, arguments: dict, context: dict) -> dict:
@@ -70,7 +110,7 @@ def invoke(tool: str, arguments: dict, context: dict) -> dict:
         read_only = bool(context.get("read_only"))
         if read_only and tool in WRITES:
             return _error("torrent.read_only", "this call is read-only")
-        raw_db_path = str(context["db_path"])
+        raw_db_path = _resolve_raw_db_path(context)
         db_path = db.resolve_db_path(raw_db_path)
         con = db.connect(raw_db_path, read_only)
         try:

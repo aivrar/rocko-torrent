@@ -22,7 +22,6 @@ import gguf_safety
 import magnet as mg
 import paths
 import search
-import seeding
 import verify
 
 MAX_TORRENT = 4 << 20

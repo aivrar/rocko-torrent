@@ -13,7 +13,7 @@ APP = Path(__file__).resolve().parents[1]
 class Wave10TorrentUiFixesTests(unittest.TestCase):
     def test_verify_bundle_defaults_fast_and_errors_are_not_corrupt(self):
         manifest = json.loads((APP / "rocko-app.json").read_text("utf-8"))
-        self.assertEqual(manifest["version"], "0.1.7")
+        self.assertEqual(manifest["version"], "0.1.8")
 
         js = (APP / "ui" / "app.js").read_text("utf-8")
         self.assertIn("verifyTorrentBundle(id, { verifySha256: false })", js)

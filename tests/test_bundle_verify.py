@@ -6,7 +6,6 @@ import io
 import json
 import os
 from pathlib import Path
-import re
 import stat
 import struct
 import sys
@@ -20,7 +19,6 @@ APP = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(APP / "src"))
 
 import connectors  # noqa: E402
-import db  # noqa: E402
 import engine  # noqa: E402
 import main  # noqa: E402
 import paths  # noqa: E402

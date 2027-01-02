@@ -8,7 +8,6 @@ import base64
 import hashlib
 import importlib
 import json
-import os
 from pathlib import Path
 import re
 import socket
@@ -123,7 +122,7 @@ class ContractTests(unittest.TestCase):
     def test_manifest_contract(self):
         assert [t["name"] for t in MANIFEST["tools"]] == NAMES
         assert (MANIFEST["schema_version"], MANIFEST["app_id"], MANIFEST["version"], MANIFEST["tier"]) == (
-            1, "rocko-torrent", "0.1.7", 2)
+            1, "rocko-torrent", "0.1.8", 2)
         assert MANIFEST["isolate_from_shared"] is True and MANIFEST["uses_rocko_components"] == []
         assert MANIFEST["permissions"] == ["data.read", "data.write", "workspace.read", "network"]
         assert MANIFEST["source"] == {"kind": "local"}

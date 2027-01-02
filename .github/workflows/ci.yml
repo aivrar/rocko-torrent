@@ -19,7 +19,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install pytest
-        run: python -m pip install 'pytest>=8,<10'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install test dependencies
+        run: python -m pip install 'pytest>=8,<10' 'ruff>=0.8'
+      - name: Run ruff lint check
+        run: ruff check --select E4,E7,E9,F src tests
       - name: Run pytest suite
         run: python -m pytest -q
+      - name: Run Node UI contract tests
+        run: node --test tests/ui.test.mjs

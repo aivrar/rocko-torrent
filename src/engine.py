@@ -153,11 +153,18 @@ def ensure_worker(db_path: str) -> bool:
     if worker_alive(db_path):
         return True
     try:
+        popen_kwargs: dict = {"stdin": subprocess.DEVNULL, "close_fds": True}
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = (
+                getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+                | getattr(subprocess, "DETACHED_PROCESS", 0)
+            )
+        else:
+            popen_kwargs["start_new_session"] = True
         with open(db_path + ".worker.log", "ab") as log:
             subprocess.Popen(
                 [sys.executable, str(Path(__file__).resolve()), db_path],
-                stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                start_new_session=True, close_fds=True)
+                stdout=log, stderr=log, **popen_kwargs)
     except OSError:
         return False
     return True
@@ -329,8 +336,12 @@ class Worker:
             except Exception as exc:  # one bad torrent must not stop the rest
                 self._drop(row["torrent_id"])
                 try:
-                    self._save(row, {"status": "error", "error": str(exc)[:200], "download_bps": 0,
-                                     "upload_bps": 0, "verify_done": row.get("verify_requested", 0)})
+                    was_error = row.get("status") == "error"
+                    self._save(row, {"status": "error", "error": mg.sanitize_text(str(exc), max_len=200),
+                                     "download_bps": 0, "upload_bps": 0,
+                                     "verify_done": row.get("verify_requested", 0)})
+                    if not was_error:
+                        db.touch_host_app_state(self.con)
                 except sqlite3.OperationalError:
                     pass
         return busy
@@ -374,9 +385,13 @@ class Worker:
             download_bps=status.download_rate, upload_bps=status.upload_rate,
             peers=status.num_peers, seeds=status.num_seeds,
             ratio=seeding.ratio(uploaded, status.total_wanted))
+        just_finished = False
         if status.is_finished and not complete:
+            just_finished = True
             sha = verify.verify_files(row["destination_dir"], row.get("files") or [],
                                       row.get("selected_files") or [])
+            verify.evict_downloaded_files(row["destination_dir"], row.get("files") or [],
+                                          row.get("selected_files") or [])
             changes.update(sha256_status=sha, complete=sha != "failed")
             if sha == "failed":
                 handle.pause()
@@ -393,6 +408,8 @@ class Worker:
         else:
             changes.update(status="downloading", complete=False)
         self._save(row, changes)
+        if just_finished:
+            db.touch_host_app_state(self.con)
 
 
 def main(db_path: str) -> int:

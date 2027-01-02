@@ -16,6 +16,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 
 import magnet as mg
+import verify
 
 PIRATEFACE = "https://pirateface.co"
 HF = "https://huggingface.co"
@@ -239,6 +240,35 @@ def http_get(url: str, *, max_bytes: int = 4 << 20, timeout: float = 15,
     return b"".join(chunks)
 
 
+def prune_stale_temp_files(cache_dir: Path, max_age_seconds: int = DAY) -> int:
+    """Remove stale .tmp staging and rate-stamp files older than max_age_seconds (default 24h)."""
+    removed = 0
+    try:
+        if not cache_dir.is_dir():
+            return 0
+        cutoff = time.time() - max(0, max_age_seconds)
+        with os.scandir(cache_dir) as it:
+            for entry in it:
+                name = entry.name
+                if not (name.endswith(".tmp") or name.startswith("rate-")):
+                    continue
+                try:
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                if entry.is_symlink():
+                    continue
+                if st.st_mtime < cutoff:
+                    try:
+                        Path(entry.path).unlink(missing_ok=True)
+                        removed += 1
+                    except OSError:
+                        continue
+    except OSError:
+        pass
+    return removed
+
+
 class Ctx:
     """Cache location and TTL for one tool call."""
 
@@ -249,19 +279,30 @@ class Ctx:
     def get(self, url: str, *, ttl: int | None = None, **kwargs) -> bytes:
         path = self.cache_dir / (hashlib.sha256(url.encode()).hexdigest() + ".bin")
         ttl = self.ttl if ttl is None else ttl
-        if self.use_cache and path.is_file() and time.time() - path.stat().st_mtime < ttl:
+        if self.use_cache and path.is_file() and not path.is_symlink() and time.time() - path.stat().st_mtime < ttl:
             self.cached = True
-            return path.read_bytes()
+            with open(path, "rb") as handle:
+                data = handle.read()
+                verify.release_file_cache(handle)
+            return data
         data = http_get(url, cache_dir=self.cache_dir if self.writable else None, **kwargs)
         if self.writable:
             self.cache_dir.mkdir(parents=True, exist_ok=True)
             temp = path.with_suffix(f".{os.getpid()}.tmp")
-            temp.write_bytes(data)
-            temp.replace(path)
+            try:
+                with open(temp, "wb") as handle:
+                    handle.write(data)
+                    handle.flush()
+                    verify.release_file_cache(handle)
+                temp.replace(path)
+            except BaseException:
+                temp.unlink(missing_ok=True)
+                raise
             self._prune_cache(ttl)
         return data
 
     def _prune_cache(self, ttl: int) -> None:
+        prune_stale_temp_files(self.cache_dir, DAY)
         try:
             cutoff = time.time() - max(ttl * 2, 3600)
             bins = sorted(self.cache_dir.glob("*.bin"), key=lambda p: p.stat().st_mtime)
@@ -289,10 +330,17 @@ def _int(value) -> int:
 
 
 def _result(source: str, title: str, **fields) -> dict:
-    out = {"source": source, "title": str(title)[:200], "repo_id": "", "infohash": "", "magnet": "",
+    clean_title = mg.sanitize_text(title, max_len=200)
+    out = {"source": source, "title": clean_title, "repo_id": "", "infohash": "", "magnet": "",
            "torrent_url": "", "size_bytes": 0, "seeders": 0, "leechers": 0, "category": "files",
            "summary": "", "has_sha256": False, "quants": [], "cached": False}
     out.update(fields)
+    out["title"] = mg.sanitize_text(out.get("title", ""), max_len=200)
+    out["summary"] = mg.sanitize_text(out.get("summary", ""), max_len=240)
+    out["repo_id"] = mg.sanitize_text(out.get("repo_id", ""), max_len=200)
+    out["quants"] = [
+        q for q in (mg.sanitize_text(x, max_len=40) for x in (out.get("quants") or [])) if q
+    ]
     if out["magnet"]:
         try:
             parsed_mag = mg.parse_magnet(out["magnet"])
@@ -319,7 +367,7 @@ def pirateface_lookup(ctx: Ctx, repo: str) -> dict:
     files = []
     for item in data.get("files") or []:
         sha = str(item.get("sha256") or "").lower()
-        files.append({"path": str(item.get("path") or "")[:300],
+        files.append({"path": mg.sanitize_text(item.get("path") or "", max_len=300),
                       "size_bytes": _int(item.get("size") or item.get("size_bytes")),
                       "sha256": sha if re.fullmatch(r"[0-9a-f]{64}", sha) else ""})
     quants: list[str] = []
@@ -340,11 +388,14 @@ def pirateface_lookup(ctx: Ctx, repo: str) -> dict:
                         break
                 if not label and isinstance(q.get("quant"), str) and q["quant"].strip():
                     label = q["quant"].strip()[:16]
-        if label and label not in quants:
-            quants.append(label[:40])
+        if label:
+            label = mg.sanitize_text(label, max_len=40)
+            if label and label not in quants:
+                quants.append(label)
     torrent = str(data.get("torrent") or "")
     return {
-        "repo_id": str(data.get("repoId") or repo), "revision": str(data.get("revision") or ""),
+        "repo_id": mg.sanitize_text(data.get("repoId") or repo, max_len=200),
+        "revision": mg.sanitize_text(data.get("revision") or "", max_len=100),
         "infohash": parsed["infohash"], "magnet": parsed["magnet"],
         "torrent_url": urljoin(PIRATEFACE, torrent) if torrent else "",
         "seeders": _int(data.get("seeders")), "leechers": _int(data.get("leechers")),

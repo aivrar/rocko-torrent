@@ -5,7 +5,7 @@ description: "Preview authorized BitTorrent sources, queue selected files, manag
 
 # Rocko Torrent — Agent Co-Drive Skill (`rocko-torrent`)
 
-This operational skill teaches any Agent Rocko role (Master Rocko, orchestrators, workers, and reviewers) how to co-drive **`rocko-torrent`** (`v0.1.6`) safely alongside a human user in the Canvas UI.
+This operational skill teaches any Agent Rocko role (Master Rocko, orchestrators, workers, and reviewers) how to co-drive **`rocko-torrent`** (`v0.1.8`) safely alongside a human user in the Canvas UI.
 
 ## Core Safety Rules
 

@@ -20,7 +20,7 @@
     <a href="https://agentrocko.com/manual/"><strong>User Manual</strong></a> ·
     <a href="https://github.com/aivrar/rocko-torrent/wiki"><strong>App Wiki</strong></a> ·
     <a href="CHANGELOG.md"><strong>Changelog</strong></a> ·
-    <a href="https://github.com/aivrar/rocko-torrent/releases"><strong>Releases (<code>v0.1.7</code>)</strong></a> ·
+    <a href="https://github.com/aivrar/rocko-torrent/releases"><strong>Releases (<code>v0.1.8</code>)</strong></a> ·
     <a href="https://agentrocko.com/projects/#rocko-apps"><strong>All 22 Rocko Apps</strong></a>
   </p>
 </div>
@@ -29,7 +29,7 @@
 
 ## What It Does
 
-**Rocko Torrent** (`v0.1.7`) is a Tier 2 [**Agent Rocko**](https://github.com/aivrar/AgentRocko) app for searching and downloading open-weight AI models, datasets, and general BitTorrent files with optional seeding, multi-shard bundle verification, static GGUF safety scanning, and strict portable-storage safety. *Only download and share content you have the right to.*
+**Rocko Torrent** (`v0.1.8`) is a Tier 2 [**Agent Rocko**](https://github.com/aivrar/AgentRocko) app for searching and downloading open-weight AI models, datasets, and general BitTorrent files with optional seeding, multi-shard bundle verification, static GGUF safety scanning, and strict portable-storage safety. *Only download and share content you have the right to.*
 
 - **AI Model & Open Archive Search:** Built-in connectors for **PirateFace**, **NostrFace** (NIP-35 relay), **AcademicTorrents** (24 h cached database), **Internet Archive**, and custom **Torznab/RSS** feeds (no HTML scraping; rate-limited ≥ 1 s per host; SSRF-protected with optional `allow_localhost` for Prowlarr/Jackett).
 - **Direct Add Without Search:** Paste any standalone `magnet:?` URI, `.torrent` file/URL, `author/model`, or `pirateface://author/model`.
@@ -57,7 +57,9 @@
 ## Offline Tests
 
 ```bash
+ruff check --select E4,E7,E9,F src tests
 python -m pytest -v tests
+node --test tests/ui.test.mjs
 ```
 
 ---

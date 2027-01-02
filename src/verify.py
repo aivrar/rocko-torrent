@@ -33,6 +33,38 @@ def release_file_cache(handle) -> None:
         pass
 
 
+def evict_path_cache(path: Path) -> None:
+    """Best-effort page-cache eviction for a single regular non-symlink file >= 4 MiB."""
+    fadvise = getattr(os, "posix_fadvise", None)
+    dontneed = getattr(os, "POSIX_FADV_DONTNEED", None)
+    if fadvise is None or dontneed is None:
+        return
+    try:
+        st = os.lstat(path)
+        if paths.is_link(st) or st.st_size < _CACHE_RELEASE_MIN_BYTES:
+            return
+        with open(path, "rb") as handle:
+            release_file_cache(handle)
+    except OSError:
+        pass
+
+
+def evict_downloaded_files(base: str, files: list, selected: list) -> None:
+    """Best-effort page-cache eviction for finished torrent files >= 4 MiB."""
+    if getattr(os, "posix_fadvise", None) is None or getattr(os, "POSIX_FADV_DONTNEED", None) is None:
+        return
+    wanted = [f for f in files if not selected or f.get("index") in selected]
+    for item in wanted:
+        rel = item.get("path")
+        if not rel:
+            continue
+        try:
+            target = paths.child(Path(base), rel)
+            evict_path_cache(target)
+        except (OSError, paths.PathError):
+            continue
+
+
 def verify_files(base: str, files: list, selected: list) -> str:
     wanted = [f for f in files if not selected or f["index"] in selected]
     checked = [f for f in wanted if f.get("sha256")]

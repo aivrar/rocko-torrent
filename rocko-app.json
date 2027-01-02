@@ -2,7 +2,7 @@
   "schema_version": 1,
   "app_id": "rocko-torrent",
   "name": "Rocko Torrent",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Search public catalogs and download BitTorrent files and AI model torrents, with optional seeding, SHA-256 checks, shard verification and safe destinations.",
   "tier": 2,
   "uses_rocko_components": [],

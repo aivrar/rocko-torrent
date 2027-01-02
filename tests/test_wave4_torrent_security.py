@@ -1,7 +1,6 @@
 """Wave-4 security and reliability regression tests for Rocko Torrent."""
 from __future__ import annotations
 
-import base64
 import hashlib
 import json
 import os

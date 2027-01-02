@@ -78,6 +78,7 @@ const state = {
     offset: 0,
     limit: QUEUE_PAGE_SIZE,
     loading: false,
+    pendingRefresh: false,
   },
   openPolicyEditorId: null,
   openRemoveConfirmId: null,
@@ -95,6 +96,9 @@ const state = {
 
 let host = null;
 let autoRefreshTimer = null;
+let syncInFlight = false;
+let pendingSync = false;
+let pointerActive = false;
 
 const $ = (id) => document.getElementById(id);
 
@@ -251,7 +255,7 @@ function switchTab(tabName) {
   if (tabName === 'queue' && state.connected) {
     refreshQueue({ silent: true });
   } else if (tabName === 'settings' && state.connected) {
-    refreshSettings({ silent: true });
+    refreshSettings({ silent: true, preserveDirty: true });
     refreshFeeds({ silent: true });
   }
 }
@@ -1295,9 +1299,29 @@ function resetAddForm() {
  * 4. QUEUE & SEEDING
  * ========================================================================== */
 
+function isUserEditingQueueOrPointer() {
+  if (pointerActive) return true;
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  if (!active) return false;
+  const tag = String(active.tagName || '').toUpperCase();
+  if (tag !== 'INPUT' && tag !== 'SELECT' && tag !== 'TEXTAREA') {
+    return false;
+  }
+  const queueList = $('queue-list');
+  return Boolean(queueList && typeof queueList.contains === 'function' && queueList.contains(active));
+}
+
 async function refreshQueue({ silent = false } = {}) {
-  if (state.queue.loading) return;
+  if (silent && isUserEditingQueueOrPointer()) {
+    pendingSync = true;
+    return;
+  }
+  if (state.queue.loading) {
+    state.queue.pendingRefresh = true;
+    return;
+  }
   state.queue.loading = true;
+  state.queue.pendingRefresh = false;
   try {
     const args = {
       offset: state.queue.offset,
@@ -1315,11 +1339,23 @@ async function refreshQueue({ silent = false } = {}) {
     state.queue.revision = res.revision ?? state.queue.revision;
 
     renderQueueSummary();
-    renderQueueList();
+    if (silent && isUserEditingQueueOrPointer()) {
+      pendingSync = true;
+    } else {
+      renderQueueList();
+    }
   } catch (err) {
     if (!silent) toast(`Queue refresh failed: ${err.message}`, 'danger');
   } finally {
     state.queue.loading = false;
+    if (state.queue.pendingRefresh) {
+      state.queue.pendingRefresh = false;
+      if (isUserEditingQueueOrPointer()) {
+        pendingSync = true;
+      } else {
+        void refreshQueue({ silent: true });
+      }
+    }
   }
 }
 
@@ -1961,19 +1997,65 @@ const SETTING_FIELD_SPECS = [
   { id: 'set-dir-files', key: 'custom_files_dir', type: 'path', fallback: '' },
 ];
 
-async function refreshSettings({ silent = false } = {}) {
+function isSettingsFormDirty() {
+  if (!state.settings) return false;
+  const s = state.settings;
+  for (const spec of SETTING_FIELD_SPECS) {
+    const input = $(spec.id);
+    if (!input) continue;
+    const raw = s[spec.key];
+    if (spec.type === 'bool') {
+      const expected = raw === undefined ? Boolean(spec.fallback) : Boolean(raw);
+      if (Boolean(input.checked) !== expected) return true;
+    } else if (spec.type === 'float' || spec.type === 'int') {
+      const expected = raw === undefined || raw === null ? Number(spec.fallback) : Number(raw);
+      const current = Number(input.value);
+      if (!Number.isFinite(current) || current !== expected) return true;
+    } else {
+      const expected = raw === undefined || raw === null ? String(spec.fallback) : String(raw);
+      const current = spec.type === 'path' ? String(input.value || '').trim() : String(input.value ?? '');
+      if (current !== expected) return true;
+    }
+  }
+  return false;
+}
+
+function isAddFormUntouched() {
+  const srcInput = $('add-source-input');
+  const destInput = $('add-dest-dir');
+  const slugInput = $('add-slug');
+  if (srcInput && srcInput.value.trim()) return false;
+  if (destInput && destInput.value.trim()) return false;
+  if (slugInput && slugInput.value.trim()) return false;
+  if (state.uploadedFile || state.preview || state.categoryTouched) return false;
+  const active = typeof document !== 'undefined' ? document.activeElement : null;
+  const addPanel = $('panel-add');
+  if (active && addPanel && typeof addPanel.contains === 'function' && addPanel.contains(active)) {
+    return false;
+  }
+  return true;
+}
+
+async function refreshSettings({ silent = false, preserveDirty = false } = {}) {
   try {
     const res = await api('settings_get', {});
-    state.settings = res.settings && typeof res.settings === 'object' ? { ...res.settings } : {};
-    state.settingsRevision = res.revision;
-    hydrateSettingsForm();
-    // Sync Add tab defaults when user hasn't started editing
-    if (!$('add-source-input').value.trim() && !state.uploadedFile) {
-      setAddPolicyUI(getDefaultSeedingPolicy());
-      $('add-target-ratio').value = String(getDefaultTargetRatio());
-      $('add-max-seed-minutes').value = String(getDefaultMaxSeedMinutes());
-      if ($('add-category').value === 'model' && state.settings.default_model_preset) {
-        populateDestinationPresets('model', state.settings.default_model_preset);
+    const dirty = preserveDirty && isSettingsFormDirty();
+    const nextSettings = res.settings && typeof res.settings === 'object' ? { ...res.settings } : {};
+    if (!dirty) {
+      state.settings = nextSettings;
+      state.settingsRevision = res.revision;
+      hydrateSettingsForm();
+    }
+    // Sync Add tab defaults only when user hasn't started editing the Add form
+    if (isAddFormUntouched()) {
+      const defaults = nextSettings;
+      setAddPolicyUI(defaults.default_seeding_policy || 'download_only');
+      const defRatio = Number(defaults.default_target_ratio ?? 1.5);
+      $('add-target-ratio').value = String(Number.isFinite(defRatio) && defRatio > 0 ? defRatio : 1.5);
+      const defMin = Number(defaults.default_max_seed_minutes ?? 0);
+      $('add-max-seed-minutes').value = String(Number.isFinite(defMin) && defMin >= 0 ? defMin : 0);
+      if ($('add-category').value === 'model' && defaults.default_model_preset) {
+        populateDestinationPresets('model', defaults.default_model_preset);
       }
     }
   } catch (err) {
@@ -2282,14 +2364,46 @@ function renderFeedsList() {
  * EVENT WIRING & INITIALIZATION
  * ========================================================================== */
 
-async function refreshAll({ silent = false } = {}) {
+async function refreshAll({ silent = false, preserveDirty = false } = {}) {
   await Promise.all([
     refreshRuntime({ silent: true }),
     refreshQueue({ silent: true }),
-    refreshSettings({ silent: true }),
+    refreshSettings({ silent: true, preserveDirty }),
     refreshFeeds({ silent: true }),
   ]);
   if (!silent) toast('Synchronized with Rocko Torrent backend.', 'info', 2500);
+}
+
+function flushPendingSync() {
+  if (!pendingSync || !state.connected || syncInFlight) return;
+  if (isUserEditingQueueOrPointer()) return;
+  pendingSync = false;
+  void runHostSync();
+}
+
+async function runHostSync() {
+  if (!state.connected) return;
+  if (syncInFlight || isUserEditingQueueOrPointer()) {
+    pendingSync = true;
+    return;
+  }
+  syncInFlight = true;
+  pendingSync = false;
+  try {
+    await refreshQueue({ silent: true });
+    if (state.activeTab === 'settings') {
+      await Promise.all([
+        refreshSettings({ silent: true, preserveDirty: true }),
+        refreshFeeds({ silent: true }),
+      ]);
+    }
+  } finally {
+    syncInFlight = false;
+    if (pendingSync && !isUserEditingQueueOrPointer()) {
+      pendingSync = false;
+      void runHostSync();
+    }
+  }
 }
 
 function startAutoRefreshLoop() {
@@ -2314,7 +2428,7 @@ function wireEvents() {
   $('btn-dismiss-banner').addEventListener('click', () => showBanner(''));
   $('btn-global-refresh').addEventListener('click', () => {
     host?.requestState();
-    refreshAll();
+    refreshAll({ preserveDirty: true });
   });
   $('btn-jump-add').addEventListener('click', () => {
     switchTab('add');
@@ -2504,11 +2618,30 @@ function wireEvents() {
 
   // Settings & Indexers
   $('settings-form').addEventListener('submit', saveSettings);
-  $('btn-settings-reload').addEventListener('click', () => refreshSettings());
+  $('btn-settings-reload').addEventListener('click', () => refreshSettings({ preserveDirty: false }));
   $('btn-runtime-refresh').addEventListener('click', () => refreshRuntime());
   $('feed-form').addEventListener('submit', saveFeed);
   $('btn-feed-cancel').addEventListener('click', resetFeedForm);
   $('btn-feeds-reload').addEventListener('click', () => refreshFeeds());
+
+  // Flush queued host.state.changed syncs once pointer drag or inline input focus finishes
+  if (typeof document !== 'undefined') {
+    document.addEventListener('pointerdown', () => {
+      pointerActive = true;
+    });
+    document.addEventListener('focusout', () => {
+      setTimeout(() => flushPendingSync(), 0);
+    });
+  }
+  if (typeof window !== 'undefined') {
+    const endPointer = () => {
+      pointerActive = false;
+      flushPendingSync();
+    };
+    window.addEventListener('pointerup', endPointer);
+    window.addEventListener('pointercancel', endPointer);
+    window.addEventListener('blur', endPointer);
+  }
 }
 
 wireEvents();
@@ -2519,19 +2652,10 @@ host = connect(APP_ID, {
     state.connected = true;
     showBanner('');
     try {
-      await refreshAll({ silent: true });
+      await refreshAll({ silent: true, preserveDirty: false });
     } catch (err) {
       showBanner(`Initialization error: ${err.message}`, 'danger');
     }
   },
-  onState: async () => {
-    if (!state.connected) return;
-    await refreshQueue({ silent: true });
-    if (state.activeTab === 'settings') {
-      await Promise.all([
-        refreshSettings({ silent: true }),
-        refreshFeeds({ silent: true }),
-      ]);
-    }
-  },
+  onState: () => runHostSync(),
 });

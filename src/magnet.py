@@ -32,6 +32,27 @@ _DISALLOWED_HOST_SUFFIXES = (
     ".arpa",
 )
 _LABEL_RE = re.compile(r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
+_ANSI_ESC_RE = re.compile(
+    r"\x1b(?:"
+    r"\[[0-?]*[ -/]*[@-~]"
+    r"|\][^\x07\x1b]*(?:\x07|\x1b\\)"
+    r"|[@-Z\\-_]"
+    r")"
+)
+_CTRL_INLINE_RE = re.compile(r"[\x00-\x1f\x7f-\x9f]+")
+_CTRL_KEEP_NL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]+")
+
+
+def sanitize_text(text: str, *, max_len: int | None = None, single_line: bool = True) -> str:
+    """Strip ANSI escape sequences and C0/C1 control characters from external text."""
+    cleaned = _ANSI_ESC_RE.sub("", str(text or ""))
+    if single_line:
+        cleaned = _CTRL_INLINE_RE.sub(" ", cleaned).strip()
+    else:
+        cleaned = _CTRL_KEEP_NL_RE.sub("", cleaned)
+    if max_len is not None:
+        cleaned = cleaned[:max_len]
+    return cleaned
 
 
 class SourceError(ValueError):
@@ -239,7 +260,8 @@ def parse_magnet(uri: str) -> dict:
             v2 = low[13:]
     if not (v1 or v2):
         raise SourceError("magnet has no valid btih or btmh infohash")
-    name = (query.get("dn") or [v1 or v2])[0][:300]
+    raw_name = (query.get("dn") or [v1 or v2])[0]
+    name = sanitize_text(raw_name, max_len=300) or (v1 or v2)
     trackers = [t.strip() for t in query.get("tr", []) if is_safe_tracker_url(t)]
     web_seeds = [w.strip() for w in query.get("ws", []) if is_safe_web_seed_url(w)]
     canonical = build_canonical_magnet(v1, v2, name, trackers)

@@ -3,6 +3,8 @@ from __future__ import annotations
 import re
 import struct
 
+import verify
+
 MAX_HEADER_BYTES = 128 << 20
 MAX_STRING = 1 << 20
 MAX_METADATA = 100_000
@@ -139,6 +141,7 @@ def scan(path) -> dict:
                 keys.append(key)
                 _collect(entries, key, key)
                 _value(r, kind, entries, key, collect_strings=(key not in _VOCAB_ARRAY_KEYS))
+            verify.release_file_cache(f)
     except (InvalidGGUF, struct.error, OSError) as exc:
         return {
             "valid_gguf": False,

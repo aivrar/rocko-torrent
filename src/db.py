@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import sqlite3
 import time
@@ -128,40 +129,109 @@ def set_meta(con, key: str, value) -> None:
     con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?,?)", (key, json.dumps(value)))
 
 
-def _touch_host_app_state(con) -> None:
-    """Bump sibling app.sqlite3 app_state.state_revision when torrents.sqlite3 mutates."""
+_HOST_APP_STATE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS app_state (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    state_json TEXT NOT NULL,
+    state_revision INTEGER NOT NULL DEFAULT 1,
+    updated_at_ns INTEGER NOT NULL,
+    last_actor_kind TEXT NOT NULL DEFAULT 'system',
+    last_actor_id TEXT NOT NULL DEFAULT 'host',
+    last_actor_label TEXT NOT NULL DEFAULT 'Host',
+    last_tool TEXT NOT NULL DEFAULT ''
+)
+"""
+
+
+def touch_host_app_state(con_or_path) -> bool:
+    """Best-effort bump of sibling host app.sqlite3 app_state.state_revision.
+
+    Creates a host-compatible app_state table and id=1 row if absent.
+    On existing host rows, updates ONLY state_revision + updated_at_ns without
+    clobbering state_json, last_actor_*, or last_tool.
+    """
     try:
-        db_file = con.execute("PRAGMA database_list").fetchone()[2]
-    except sqlite3.Error:
-        return
-    if not db_file:
-        return
-    p = Path(db_file)
-    host_path = p.with_name("app.sqlite3") if p.name == "torrents.sqlite3" else None
-    if not host_path or not host_path.is_file():
-        return
-    try:
+        if isinstance(con_or_path, (str, os.PathLike)):
+            raw = str(con_or_path)
+            if not raw or raw == ":memory:":
+                return False
+            p = Path(raw)
+        else:
+            row = con_or_path.execute("PRAGMA database_list").fetchone()
+            db_file = row[2] if row else ""
+            if not db_file:
+                return False
+            p = Path(db_file)
+
+        if p.name == "app.sqlite3":
+            host_path = p
+        elif p.name == "torrents.sqlite3":
+            host_path = p.with_name("app.sqlite3")
+        else:
+            return False
+
+        if not host_path.parent.exists():
+            return False
+
         hcon = sqlite3.connect(str(host_path), timeout=5.0)
         try:
             hcon.execute("PRAGMA busy_timeout=5000")
-            if hcon.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='app_state'").fetchone():
-                cols = {r[1] for r in hcon.execute("PRAGMA table_info(app_state)").fetchall()}
-                now_ns = time.time_ns()
-                if "state_revision" in cols and "updated_at_ns" in cols:
-                    hcon.execute("UPDATE app_state SET state_revision = state_revision + 1, updated_at_ns = ? WHERE id = 1", (now_ns,))
-                elif "state_revision" in cols:
-                    hcon.execute("UPDATE app_state SET state_revision = state_revision + 1 WHERE id = 1")
-                hcon.commit()
+            hcon.execute(_HOST_APP_STATE_SCHEMA)
+            cols = {r[1] for r in hcon.execute("PRAGMA table_info(app_state)").fetchall()}
+            if "state_revision" not in cols:
+                return False
+            now_ns = time.time_ns()
+            if "updated_at_ns" in cols:
+                cur = hcon.execute(
+                    "UPDATE app_state SET state_revision = state_revision + 1, updated_at_ns = ? WHERE id = 1",
+                    (now_ns,),
+                )
+            else:
+                cur = hcon.execute(
+                    "UPDATE app_state SET state_revision = state_revision + 1 WHERE id = 1"
+                )
+            if cur.rowcount == 0:
+                if {"state_json", "state_revision", "updated_at_ns"} <= cols:
+                    ins = hcon.execute(
+                        "INSERT OR IGNORE INTO app_state (id, state_json, state_revision, updated_at_ns) "
+                        "VALUES (1, '{}', 1, ?)",
+                        (now_ns,),
+                    )
+                elif "updated_at_ns" in cols:
+                    ins = hcon.execute(
+                        "INSERT OR IGNORE INTO app_state (id, state_revision, updated_at_ns) VALUES (1, 1, ?)",
+                        (now_ns,),
+                    )
+                else:
+                    ins = hcon.execute(
+                        "INSERT OR IGNORE INTO app_state (id, state_revision) VALUES (1, 1)"
+                    )
+                if ins.rowcount == 0:
+                    if "updated_at_ns" in cols:
+                        hcon.execute(
+                            "UPDATE app_state SET state_revision = state_revision + 1, updated_at_ns = ? WHERE id = 1",
+                            (now_ns,),
+                        )
+                    else:
+                        hcon.execute(
+                            "UPDATE app_state SET state_revision = state_revision + 1 WHERE id = 1"
+                        )
+            hcon.commit()
+            return True
         finally:
             hcon.close()
-    except sqlite3.Error:
-        pass
+    except (sqlite3.Error, OSError):
+        return False
+
+
+def _touch_host_app_state(con) -> None:
+    touch_host_app_state(con)
 
 
 def bump(con, key: str = "revision") -> int:
     value = get_meta(con, key, 0) + 1
     set_meta(con, key, value)
-    _touch_host_app_state(con)
+    touch_host_app_state(con)
     return value
 
 
